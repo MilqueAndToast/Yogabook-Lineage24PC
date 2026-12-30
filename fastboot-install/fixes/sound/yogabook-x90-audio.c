@@ -84,15 +84,23 @@ static const struct property_entry headset_props[] = {
 };
 static const struct software_node headset_node = { .properties = headset_props };
 
-static const struct property_entry vibrator_props[] = {
-	PROPERTY_ENTRY_U32("vib-rated-mv", 1500),
-	PROPERTY_ENTRY_U32("vib-overdrive-mv", 2100),
-	PROPERTY_ENTRY_U32("mode", 0),		/* LRA */
-	PROPERTY_ENTRY_U32("library-sel", 0),	/* none */
-	{ }
-};
-static const struct software_node right_node = { .properties = vibrator_props };
-static const struct software_node left_node = { .properties = vibrator_props };
+/*
+ * The vibration driver normally calibrates both motors when it starts, which buzzes for two seconds. The chips forget the
+ * result without power. So start it without calibration and load the result of one done earlier (see set_vibrator).
+ */
+static bool calibrate;
+module_param(calibrate, bool, 0444);
+MODULE_PARM_DESC(calibrate, "Calibrate the vibration motors at every start instead of using saved values");
+
+#define VIBRATOR_PROPS(mode)						\
+	PROPERTY_ENTRY_U32("vib-rated-mv", 1500),			\
+	PROPERTY_ENTRY_U32("vib-overdrive-mv", 2100),			\
+	PROPERTY_ENTRY_U32("mode", mode),				\
+	PROPERTY_ENTRY_U32("library-sel", 0)	/* none */
+static const struct property_entry calibrating_props[] = { VIBRATOR_PROPS(0), { } };	/* LRA */
+static const struct property_entry saved_props[] = { VIBRATOR_PROPS(1), { } };		/* LRA, no calibration */
+static struct software_node right_node = { .properties = saved_props };
+static struct software_node left_node = { .properties = saved_props };
 
 static struct platform_device *own;
 
@@ -122,6 +130,27 @@ static struct i2c_client *add_client(const char *path, const char *type, u16 add
 	}
 	pr_info(NAME ": %s %s\n", dev_name, i2c_client_has_driver(client) ? "ready" : "did not start");
 	return client;
+}
+
+/*
+ * The settings a calibration left in the two chips of one YB1-X90F. The first two values differ a little for each motor.
+ * The driver itself only touches the mode and strength registers after its start.
+ */
+static void set_vibrator(struct i2c_client *client, u8 compensation, u8 back_emf)
+{
+	const u8 regs[][2] = {
+		{ 0x18, compensation }, { 0x19, back_emf },
+		{ 0x1a, 0xbb }, { 0x1b, 0x93 }, { 0x1c, 0xf5 }, { 0x1d, 0x48 }, { 0x1e, 0x30 },
+	};
+	int i;
+
+	if (calibrate || !client || !i2c_client_has_driver(client))
+		return;
+	for (i = 0; i < ARRAY_SIZE(regs); i++)
+		if (i2c_smbus_write_byte_data(client, regs[i][0], regs[i][1]) < 0) {
+			pr_warn(NAME ": %s: could not set register 0x%02x\n", dev_name(&client->dev), regs[i][0]);
+			return;
+		}
 }
 
 static int headset_irq(void)
@@ -178,8 +207,12 @@ static int __init x90_audio_init(void)
 	for (i = 0; i < ARRAY_SIZE(pins); i++)
 		gpiod_add_lookup_table(pins[i]);
 
-	add_client("\\_SB_.PCI0.I2C1", "drv2604l", 0x5a, "drv2604l.0", &right_node, 0);
-	add_client("\\_SB_.PCI0.I2C4", "drv2604l", 0x5a, "drv2604l.1", &left_node, 0);
+	if (calibrate) {
+		right_node.properties = calibrating_props;
+		left_node.properties = calibrating_props;
+	}
+	set_vibrator(add_client("\\_SB_.PCI0.I2C1", "drv2604l", 0x5a, "drv2604l.0", &right_node, 0), 0x06, 0xc5);
+	set_vibrator(add_client("\\_SB_.PCI0.I2C4", "drv2604l", 0x5a, "drv2604l.1", &left_node, 0), 0x07, 0xd0);
 	codec = add_client("\\_SB_.PCI0.I2C1", "rt5677", 0x2c, "rt5677", &codec_node, 0);
 	add_client("\\_SB_.PCI0.I2C1", "ts3a227e", 0x3b, "ts3a227e", &headset_node, headset_irq());
 

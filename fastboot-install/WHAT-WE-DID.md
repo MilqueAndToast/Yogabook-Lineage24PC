@@ -92,16 +92,30 @@ The camera app said that there was no camera. The tablet has two:
 | Rear | OV8858, 8 megapixels, autofocus | 1616x1208 | 24 frames a second |
 | Front | OV2740, 2 megapixels, fixed focus | 1920x1080 | 30 frames a second |
 
-There were four problems, one behind the other.
+There were six problems, one behind the other.
 
 1. **The firmware describes both cameras wrongly.** Michal Bicz had already worked out what is wrong and how to correct it, in [yogabook-camera](https://github.com/mbicz/yogabook-camera). [fixes/camera/camtable.c](fixes/camera/camtable.c) does the same on the tablet itself. It copies the tablet's own firmware table, corrects the copy, and leaves it for the start menu to load. The firmware is never changed, and a table that does not look exactly as expected is left alone. The table contains memory addresses, so the copy is made again if those change.
 2. **The drivers do not know this model.** The names, the clock, the data speed and the focus motor all differ from the Windows models. [fixes/camera/yb1-x90f-cameras.patch](fixes/camera/yb1-x90f-cameras.patch) adds them on top of the project's own camera patches.
 3. **The camera library picked a size that gives no picture.** It took the first size on the rear camera's list, the full 8 megapixels. In that size our tablet delivers a single picture and then stops. [fixes/camera/shim.patch](fixes/camera/shim.patch) uses the largest size that gives a live picture, and scales it to whatever an app asks for, without stretching.
 4. **Android refuses pictures that seem too large.** Its camera service checks each picture against a limit that depends on the size. The library now stays under it.
+5. **The rear camera turns over with the keyboard.** It sits in the keyboard half. Fold that half behind the screen and the camera is upside down compared to the screen, and so were our photos. Android only knows one fixed angle for each camera. The tablet does notice the fold: a magnet switch tells Linux's Yoga Book driver, which then switches the keyboard off. The camera library looks for that before each picture and turns the picture by 180 degrees while the keyboard is folded back. The switch is only read when it changes, so if the tablet starts with the keyboard already folded, open it and fold it back once.
+6. **Photos had only 2 megapixels.** The full size gives a single picture, but a photo needs only one. When an app asks for a photo in 3200x2400, the library stops the live picture, switches the camera to its full size, takes that one picture, and switches back. We tested the switch by itself first: it worked 6 times out of 6, with the picture about half a second after the start and the live picture back 0.3 seconds later. If a switch fails, the app gets the live picture instead, enlarged. About 1.5% of the picture is cut off at the edges, to get the exact 4:3 shape that apps look for.
 
 A wrong table can stop Linux from starting, so there is a safety net: if a start with the corrected table does not get far enough, the start menu leaves the table out next time. Android then runs without cameras.
 
 Video is choppy, about 4 to 5 frames a second, although the cameras deliver 24 and 30. We think the processor is too slow to compress video without help from the graphics chip, but we have not confirmed that.
+
+### Vibration at every start
+
+Once the vibration motors worked, the tablet buzzed for two seconds at every start. That was the driver calibrating them, one second each. Every motor is slightly different, and the chip needs to know how its motor responds to start and stop it cleanly. The chip forgets the result when the tablet is off, so the driver measures again each time. We read the values out of both chips after a calibration, and [our driver](fixes/sound/yogabook-x90-audio.c) now loads them without measuring. They come from one tablet, so on yours the vibration may feel slightly different. The [guide](README.md#if-something-goes-wrong) says how to turn the calibration back on.
+
+### The profile picker at every start
+
+The build shows a login screen at every start, even when the tablet has only one profile. Android has a hidden setting that skips it (`persist.user.hsum_boot_strategy`), and we tried that first. It worked, but the home screen app crashed three times during that start: it loaded before the profile's storage was open. A small script ([fixes/owner](fixes/owner)) now starts the profile in the background, waits until its storage is open, and then switches to it. The picker still shows for a few seconds. The script does nothing if there are several profiles, or if the profile has a screen lock.
+
+### Folding the keyboard back
+
+While checking the camera fix, we found a start after which the tablet did not notice the fold at all. Linux's Yoga Book driver waits until both the keyboard and the pen chip have answered. That time the pen chip had not answered, and Linux does not ask a second time. A small script ([fixes/fold](fixes/fold)) now asks again after the start. In every start since then, the pen chip answered the first time, so we have not yet seen the script having to ask.
 
 ### USB debugging
 
@@ -145,17 +159,17 @@ In a virtual machine, a test program got root control from the same kernel witho
 
 | Where | What |
 |---|---|
-| On the tablet | Backup, BIOS entry, writing, both kinds of start entry, DnX recovery, startup, picture, backlight, keyboard keys, touchscreen, speakers, key vibration, both cameras (live picture, photos, video), Wi-Fi connection, USB debugging through a dock, restarting into fastboot by command |
+| On the tablet | Backup, BIOS entry, writing, both kinds of start entry, DnX recovery, startup, picture, backlight, keyboard keys, touchscreen, speakers, key vibration, both cameras (live picture, photos, video), full-size and turned photos with the keyboard folded back, opening the only profile by itself, Wi-Fi connection, USB debugging through a dock, restarting into fastboot by command |
 | On the tablet, with simulated fingers | Mousepad cursor and tap to click, at the sizes that a real finger gave |
 | In a virtual machine | The backup program with a stand-in tablet, driver loading, startup, the version without root, the camera safety net |
-| On a PC | The camera library with every picture size, the old bootloader's behavior with large images, and a clean build compared with the images on the working tablet |
+| On a PC | The camera library with every picture size and keyboard position, and with failures while taking a photo, the old bootloader's behavior with large images, and a clean build compared with the images on the working tablet |
 | Against a simulated tablet only | The combined Windows script, `yogabook.ps1`. The real installation used separate scripts that did the same steps |
 
 ## Still open
 
 - The mousepad with a real finger, now that the palm fix is in place
 - USB debugging with the tablet plugged straight into a PC
-- Smoother video, and photos in the full 8 megapixels. A single full-size picture does arrive, so it may be possible
+- Smoother video
 - Headphones, sleep, pen and charging
 - A full return to Lenovo's Android
 - `yogabook.ps1` and the version without root on a real tablet

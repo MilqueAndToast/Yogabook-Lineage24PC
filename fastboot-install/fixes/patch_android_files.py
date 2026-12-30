@@ -10,9 +10,15 @@ def edit(name, *changes):
 # load the sound and vibration driver before anything touches the pins it needs
 mark = '# Pre-load Yoga Book SST & RT5677 audio modules'
 edit('bin/pc-audio.sh', (mark, '''# YB1-X90: the firmware leaves out the codec and the vibration drivers. Must come before anything touches their pins.
-insmod /vendor/lib/modules/yogabook-x90-audio.ko 2>/dev/null || true
+# calibrate=1 calibrates the vibration motors at every start instead of using saved values, which buzzes for two seconds
+insmod /vendor/lib/modules/yogabook-x90-audio.ko calibrate=0 2>/dev/null || true
 
 ''' + mark))
+
+# photos in 3200x2400: allow the size, and files of up to 12 MB
+last = '            <Limit  width="2592" height="1944" fpsBound="5.0" />\n'
+edit('etc/external_camera_config.xml', (last, last + '            <Limit  width="3200" height="2400" fpsBound="30.0" />\n'),
+     ('<MaxJpegBufferSize bytes="3145728"/> <!-- 3MB (~= 1080p YUV420) -->', '<MaxJpegBufferSize bytes="12582912"/>'))
 
 # camera 100 is the rear one, 101 the front one; the file only lists 480p for both
 sd = '''        <EncoderProfile quality="480p" fileFormat="mp4" duration="60">

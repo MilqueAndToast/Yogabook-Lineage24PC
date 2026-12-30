@@ -14,7 +14,7 @@ This kit installs the Android 17 build from [balajigb1967/Yogabook-Lineage24PC](
 |---|---|
 | Startup, picture, backlight, Halo keyboard keys, touchscreen | Works |
 | Speakers, key vibration | Works |
-| Both cameras: live picture and photos | Works from the second start on. Photos are 1600x1200 (rear, with autofocus) and 1920x1080 (front) |
+| Both cameras: live picture and photos | Works from the second start on. Photos are up to 3200x2400 (rear, with autofocus) and 1920x1080 (front). The rear picture turns the right way up when you fold the keyboard behind the screen |
 | Video recording | Works with sound, but the picture is choppy: about 4 to 5 frames a second |
 | Mousepad cursor and tap to click | Works in tests with simulated finger data on the tablet |
 | Wi-Fi | Connects |
@@ -163,6 +163,8 @@ The cameras work from this second start on. The first start only prepares a corr
 | What you see | What to do |
 |---|---|
 | "bootloader error code 04" | Normal with Secure Boot off. Wait |
+| The profile picker shows for a few seconds at the start | Normal. With a single profile, the tablet then opens it by itself. To choose yourself every time, run `adb shell setprop persist.yogabook.picker 1` |
+| The key vibration feels weak or uneven | It uses values measured on our tablet. To let yours measure its own at every start, change `calibrate=0` to `calibrate=1` in [fixes/patch_android_files.py](fixes/patch_android_files.py) and follow [Changing a fix later](#changing-a-fix-later) |
 | "unknown command 'fetch'" or "avb footer" | Harmless messages from newer fastboot versions |
 | The tablet restarts again and again | Hold Power until it is off, then use DnX mode and `Install` or `Update` |
 | "install folder not found on any disk" | The large image was not written correctly. Run `Install` again |
@@ -170,6 +172,7 @@ The cameras work from this second start on. The first start only prepares a corr
 | No cameras after installing or updating | Restart once more. If they are still missing, `adb shell "logcat -d -b kernel"` shows lines with `yogafix: cameras` that say why |
 | Android stops starting after the cameras were added | Restart again: the start menu leaves the camera table out after a failed start. You can also choose "Android 17 without cameras" |
 | The camera picture freezes for a few seconds when you switch cameras | Wait. It recovered by itself after about 3 seconds |
+| Rear pictures are upside down after starting the tablet with the keyboard already folded back | Open the keyboard and fold it back once. The switch is only read when it changes |
 | adb stalls or shows "offline" | Connect through a USB hub or dock |
 
 **Going back to Lenovo's Android** has not been tested from start to finish. The kit never writes Lenovo's `system`, `boot`, `recovery` or first bootloader partition. In fastboot, run `fastboot flash oemvars kit\tablet\boot-order-original.txt`, then `fastboot flash bootloader2` with `p2-android_bootloader2.img` from your backup, then `fastboot format userdata`.
@@ -194,7 +197,12 @@ For how each problem was found, see [What we did, and why](WHAT-WE-DID.md).
 | The PC does not see the tablet | No driver for the tablet's USB device port | `dwc3` and `dwc3-pci`, plus [fixes/yogabook-usb.sh](fixes/yogabook-usb.sh) |
 | No cameras | The firmware describes both cameras wrongly, and the drivers do not know this model | [fixes/camera](fixes/camera): `camtable.c` corrects a copy of the firmware's table, and a patch extends the drivers |
 | The camera app opens but shows no picture, or refuses sizes | The project's camera library asks for the full 8-megapixel size, which gives no live picture on this tablet | [fixes/camera/shim.patch](fixes/camera/shim.patch) picks a size that works and scales it to what the app asks for |
+| Rear photos have only 2 megapixels | In its full size, the camera gives one picture and then stops, so the live picture cannot use it | [fixes/camera/shim.patch](fixes/camera/shim.patch) switches to the full size for each photo and back |
+| Rear camera pictures are upside down with the keyboard folded behind the screen | That camera is in the keyboard half, so folding turns it over. Android only knows one fixed angle for each camera | [fixes/camera/shim.patch](fixes/camera/shim.patch) turns the picture while the keyboard is folded back |
+| After some starts, the keyboard stays on when you fold it back | The driver that notices the fold waits for the pen chip, which sometimes misses its only chance to answer | [fixes/fold](fixes/fold) asks it again |
 | No sound, no key vibration | The firmware leaves out the sound chip and the two vibration drivers | [fixes/sound/yogabook-x90-audio.c](fixes/sound/yogabook-x90-audio.c) adds them |
+| The tablet vibrates for two seconds at every start | The vibration driver calibrates both motors each time, because the chips forget the result without power | [fixes/sound/yogabook-x90-audio.c](fixes/sound/yogabook-x90-audio.c) loads saved values instead |
+| The profile picker appears at every start, even with one profile | The build always starts with its login screen | [fixes/owner](fixes/owner) opens the profile if there is only one |
 | Fastboot needs a button combination | Android 17 has no way to ask for it | [fixes/fastboot](fixes/fastboot) and an entry in the start menu |
 | adb stalls without a hub | Probably USB link power saving | [fixes/dwc3-pci-cherrytrail-lpm.patch](fixes/dwc3-pci-cherrytrail-lpm.patch) |
 | Android does not start after `fastboot -S` | Probably a position error past 4 GB in this 2016 bootloader, which Intel [fixed later](https://github.com/intel/kernelflinger/commit/77415a9f8d) | [tools/split_sparse.py](tools/split_sparse.py) makes pieces with no jump over 1 GB |

@@ -16,26 +16,111 @@
  #define ANDROID_LOG_INFO 4
  #define ANDROID_LOG_WARN 5
  #define SHIM_TAG "AtomIspCamShim"
-@@ -81,6 +90,9 @@
+@@ -81,6 +90,17 @@
      uint32_t height;
      uint32_t bytesperline;
      uint32_t sizeimage;
 +    uint32_t out_w; /* size reported to Android; smaller than width x height when cropped and scaled here */
 +    uint32_t out_h;
 +    uint32_t rep_size; /* frame size reported to Android, see report_size() */
++    int nbufs;         /* buffers Android asked for */
++    int held;          /* buffers Android has taken and not given back */
++    uint8_t *still;    /* one picture in the camera's full size, see take_still() */
++    size_t still_size;
++    uint32_t still_w, still_h, still_bpl;
++    int still_ready;   /* 0 none, 1 waiting for a frame to go with, 2 goes with the frame at still_off */
++    uint32_t still_idx;
++    off_t still_off;
      int subdev_fd;
      int vcm_fd;
      int cur_exp;
-@@ -564,6 +576,59 @@
+@@ -125,6 +145,7 @@
+     void *addr;
+     size_t len;
+     int fd;
++    off_t off;
+ } v4l2_map_t;
+ 
+ typedef struct {
+@@ -151,6 +172,7 @@
+ static dev_dir_state_t g_dirs[16];
+ 
+ static __thread int g_last_input = 1;
++static __thread int g_photo_request; /* the request this thread is working on is for a photo */
+ 
+ static int (*real_open)(const char *path, int flags, ...) = NULL;
+ static int (*real_open_2)(const char *path, int flags) = NULL;
+@@ -171,6 +193,8 @@
+                               int dst_width, int dst_height) = NULL;
+ static void *(*real_alloc_meta)(size_t entry_cap, size_t data_cap) = NULL;
+ static int (*real_add_meta)(void *dst, uint32_t tag, const void *data, size_t count) = NULL;
++typedef struct { size_t index; uint32_t tag; uint8_t type; size_t count; union { uint8_t *u8; } data; } meta_entry_t; /* camera_metadata_entry_t */
++static int (*real_find_meta)(void *meta, uint32_t tag, meta_entry_t *entry) = NULL;
+ 
+ __attribute__((constructor))
+ static void init_syms(void) {
+@@ -190,6 +214,7 @@
+     if (cm) {
+         real_alloc_meta = dlsym(cm, "allocate_camera_metadata");
+         real_add_meta = dlsym(cm, "add_camera_metadata_entry");
++        real_find_meta = dlsym(cm, "find_camera_metadata_entry");
+     }
+     __android_log_print(ANDROID_LOG_INFO, SHIM_TAG, "AtomISP YU12->MJPG enhanced camera shim initialized (cm=%p)", cm);
+ }
+@@ -216,6 +241,13 @@
+     st->prev_valid = 0;
+ }
+ 
++static void free_still_locked(v4l2_fd_state_t *st) {
++    if (st->still && real_munmap) real_munmap(st->still, st->still_size);
++    st->still = NULL;
++    st->still_size = 0;
++    st->still_ready = 0;
++}
++
+ static void query_ctrl_bounds(int sfd, uint32_t id, int *min_v, int *max_v, int *def_v, int *ok) {
+     struct v4l2_queryctrl qc;
+     memset(&qc, 0, sizeof(qc));
+@@ -374,6 +406,7 @@
+     }
+     if (st) {
+         free_prev_yuv_locked(st);
++        free_still_locked(st);
+         *st = tmp;
+         st->in_use = 1;
+         st->subdev_fd = sfd;
+@@ -458,6 +491,9 @@
+             copy.fd = newfd;
+             copy.subdev_fd = -1;
+             copy.vcm_fd = -1;
++            copy.still = NULL;
++            copy.still_size = 0;
++            copy.still_ready = 0;
+             copy.prev_yuv = NULL;
+             copy.prev_yuv_size = 0;
+             copy.prev_valid = 0;
+@@ -479,6 +515,7 @@
+     if (st) {
+         sfd = st->subdev_fd;
+         vfd = st->vcm_fd;
++        free_still_locked(st);
+         pyuv = st->prev_yuv;
+         psz = st->prev_yuv_size;
+         st->subdev_fd = -1;
+@@ -564,6 +601,206 @@
      return real_closedir(dirp);
  }
  
 +/*
 + * The driver offers 3248x2432 and 1616x1208 (rear) and 1920x1080 (front). Apps look for standard sizes and give up without
-+ * them, so the standard sizes below are offered instead (Lenovo's own list plus 1600x1200 and 1280x960). The camera always
-+ * runs at the size native_size() picks, and MJPGToI420() crops and scales.
++ * them, so the standard sizes below are offered instead (Lenovo's own list plus 3200x2400, 1600x1200 and 1280x960). The
++ * camera runs at the size native_size() picks, and MJPGToI420() crops and scales. Only photos in 3200x2400 use the full
++ * size: it gives one picture and then stops, so take_still() switches to it for a moment.
 + */
++#define BIG_W 3200u
++#define BIG_H 2400u
 +static const uint32_t std_sizes[][2] = {
++    { BIG_W, BIG_H },
 +    { 1920, 1080 }, { 1600, 1200 }, { 1440, 1080 }, { 1280, 960 }, { 1280, 720 }, { 1024, 768 }, { 720, 480 },
 +    { 640, 480 }, { 640, 360 }, { 352, 288 }, { 320, 240 }, { 320, 180 }, { 176, 144 },
 +};
@@ -66,8 +151,35 @@
 +    return 0;
 +}
 +
++/* The smallest of the driver's sizes that 3200x2400 fits into. Only the rear camera has one. */
++static int full_size(int fd, uint32_t *w, uint32_t *h) {
++    struct v4l2_frmsizeenum s;
++    uint32_t bw = 0, bh = 0;
++    for (uint32_t i = 0; i < 16; i++) {
++        memset(&s, 0, sizeof(s));
++        s.index = i;
++        s.pixel_format = V4L2_PIX_FMT_YUV420;
++        if (real_ioctl(fd, (int)VIDIOC_ENUM_FRAMESIZES, &s) != 0 || s.type != V4L2_FRMSIZE_TYPE_DISCRETE) break;
++        if (s.discrete.width < BIG_W || s.discrete.height < BIG_H || (bw && s.discrete.width >= bw)) continue;
++        bw = s.discrete.width;
++        bh = s.discrete.height;
++    }
++    if (!bw) return -1;
++    *w = bw;
++    *h = bh;
++    return 0;
++}
++
++/* Is this a standard size that this camera can give? */
++static int offers_size(int fd, uint32_t w, uint32_t h, uint32_t nw, uint32_t nh) {
++    uint32_t fw, fh;
++    if (w == BIG_W && h == BIG_H) return full_size(fd, &fw, &fh) == 0;
++    return w <= nw && h <= nh;
++}
++
 +/* Is this a standard size that has to be made from the camera's own size? */
-+static int is_scaled_size(uint32_t w, uint32_t h, uint32_t nw, uint32_t nh) {
++static int is_scaled_size(int fd, uint32_t w, uint32_t h, uint32_t nw, uint32_t nh) {
++    if (w == BIG_W && h == BIG_H) return offers_size(fd, w, h, nw, nh);
 +    for (size_t i = 0; i < N_STD; i++)
 +        if (std_sizes[i][0] == w && std_sizes[i][1] == h) return w <= nw && h <= nh && (w < nw || h < nh);
 +    return 0;
@@ -83,10 +195,126 @@
 +    *y = ((h - *ch) / 2) & ~1;
 +}
 +
++/* Stop the camera, set another size and start it again. The buffers are given to the driver, not to Android. */
++static int restart_camera(int fd, uint32_t w, uint32_t h, int run_mode, int nbufs, struct v4l2_format *fmt) {
++    int type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
++    struct v4l2_requestbuffers rb = { .count = 0, .type = V4L2_BUF_TYPE_VIDEO_CAPTURE, .memory = V4L2_MEMORY_MMAP };
++    struct v4l2_control rm = { .id = V4L2_CID_RUN_MODE, .value = run_mode };
++    real_ioctl(fd, (int)VIDIOC_STREAMOFF, &type);
++    if (real_ioctl(fd, (int)VIDIOC_REQBUFS, &rb) != 0) return -1;
++    real_ioctl(fd, (int)VIDIOC_S_CTRL, &rm);
++    memset(fmt, 0, sizeof(*fmt));
++    fmt->type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
++    fmt->fmt.pix.width = w;
++    fmt->fmt.pix.height = h;
++    fmt->fmt.pix.pixelformat = V4L2_PIX_FMT_YUV420;
++    if (real_ioctl(fd, (int)VIDIOC_S_FMT, fmt) != 0 || fmt->fmt.pix.width != w || fmt->fmt.pix.height != h) return -1;
++    rb.count = (uint32_t)nbufs;
++    if (real_ioctl(fd, (int)VIDIOC_REQBUFS, &rb) != 0 || (int)rb.count < nbufs) return -1;
++    for (int i = 0; i < nbufs; i++) {
++        struct v4l2_buffer b;
++        memset(&b, 0, sizeof(b));
++        b.index = (uint32_t)i;
++        b.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
++        b.memory = V4L2_MEMORY_MMAP;
++        if (real_ioctl(fd, (int)VIDIOC_QUERYBUF, &b) != 0 || real_ioctl(fd, (int)VIDIOC_QBUF, &b) != 0) return -1;
++    }
++    return 0;
++}
++
++/* Setting a size resets the sensor's timing, so put exposure and gain back. */
++static void restore_exposure(const v4l2_fd_state_t *st, uint32_t lines) {
++    if (st->subdev_fd < 0) return;
++    if (st->has_vblank) {
++        /* the same exposure time needs the same number of lines, whatever the size */
++        int vb = lines ? (int)st->height + st->cur_vblank - (int)lines : st->cur_vblank;
++        int ok = 0, mn = 0, mx = 0, df = 0;
++        query_ctrl_bounds(st->subdev_fd, V4L2_CID_VBLANK, &mn, &mx, &df, &ok);
++        if (ok && vb < mn) vb = mn;
++        if (ok && vb > mx) vb = mx;
++        struct v4l2_control cv = { V4L2_CID_VBLANK, vb };
++        real_ioctl(st->subdev_fd, (int)VIDIOC_S_CTRL, &cv);
++    }
++    struct v4l2_control c1 = { V4L2_CID_EXPOSURE, st->cur_exp }, c2 = { V4L2_CID_ANALOGUE_GAIN, st->cur_again };
++    struct v4l2_control c3 = { V4L2_CID_DIGITAL_GAIN, st->cur_dgain };
++    real_ioctl(st->subdev_fd, (int)VIDIOC_S_CTRL, &c1);
++    real_ioctl(st->subdev_fd, (int)VIDIOC_S_CTRL, &c2);
++    real_ioctl(st->subdev_fd, (int)VIDIOC_S_CTRL, &c3);
++}
++
++/* Switch to the full size, keep one picture in st->still, and switch back. 0: the camera runs again, with or without a picture. */
++static int take_still(int fd) {
++    v4l2_fd_state_t snap;
++    int type = V4L2_BUF_TYPE_VIDEO_CAPTURE, got = 0, held = 1;
++    uint32_t fw = 0, fh = 0;
++    struct v4l2_format fmt;
++    /* Android may still be working on earlier frames. It gives them back within a few hundred milliseconds. */
++    for (int t = 0; t < 1000 && held; t++) {
++        pthread_mutex_lock(&g_lock);
++        v4l2_fd_state_t *st = find_fd_locked(fd);
++        if (st) snap = *st;
++        held = st ? st->held : 0;
++        pthread_mutex_unlock(&g_lock);
++        if (!st) return -1;
++        if (held) usleep(2000);
++    }
++    if (held || snap.nbufs < 1 || full_size(fd, &fw, &fh) != 0) {
++        __android_log_print(ANDROID_LOG_WARN, SHIM_TAG, "photo: full size not possible now (held=%d)", held);
++        return 0;
++    }
++    if (restart_camera(fd, fw, fh, 2 /* STILL_CAPTURE */, 1, &fmt) == 0) {
++        restore_exposure(&snap, fh);
++        struct v4l2_buffer b;
++        memset(&b, 0, sizeof(b));
++        b.type = V4L2_BUF_TYPE_VIDEO_CAPTURE;
++        b.memory = V4L2_MEMORY_MMAP;
++        struct pollfd p = { .fd = fd, .events = POLLIN };
++        if (real_ioctl(fd, (int)VIDIOC_STREAMON, &type) == 0 && poll(&p, 1, 2000) > 0 &&
++            real_ioctl(fd, (int)VIDIOC_DQBUF, &b) == 0 && !(b.flags & V4L2_BUF_FLAG_ERROR)) {
++            uint32_t bpl = fmt.fmt.pix.bytesperline ? fmt.fmt.pix.bytesperline : fw;
++            size_t need = (size_t)bpl * fh * 3 / 2;
++            const void *src = need <= fmt.fmt.pix.sizeimage
++                ? real_mmap(NULL, fmt.fmt.pix.sizeimage, PROT_READ, MAP_SHARED, fd, b.m.offset) : MAP_FAILED;
++            void *dst = src != MAP_FAILED
++                ? real_mmap(NULL, need, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0) : MAP_FAILED;
++            if (dst != MAP_FAILED) {
++                memcpy(dst, src, need);
++                pthread_mutex_lock(&g_lock);
++                v4l2_fd_state_t *st = find_fd_locked(fd);
++                if (st) {
++                    free_still_locked(st);
++                    st->still = dst;
++                    st->still_size = need;
++                    st->still_w = fw;
++                    st->still_h = fh;
++                    st->still_bpl = bpl;
++                    st->still_ready = 1;
++                    got = 1;
++                }
++                pthread_mutex_unlock(&g_lock);
++                if (!got) real_munmap(dst, need);
++            }
++            if (src != MAP_FAILED) real_munmap((void *)src, fmt.fmt.pix.sizeimage);
++        }
++    }
++    int rc = -1;
++    for (int t = 0; t < 5 && rc != 0; t++) {
++        if (t) usleep(30000);
++        rc = restart_camera(fd, snap.width, snap.height, 3 /* PREVIEW */, snap.nbufs, &fmt);
++        if (rc == 0) {
++            restore_exposure(&snap, 0);
++            rc = real_ioctl(fd, (int)VIDIOC_STREAMON, &type);
++        }
++    }
++    __android_log_print(rc || !got ? ANDROID_LOG_WARN : ANDROID_LOG_INFO, SHIM_TAG, "photo: %ux%u %s, live picture %s",
++                        fw, fh, got ? "taken" : "FAILED", rc ? "FAILED" : "back");
++    return rc;
++}
++
  int ioctl(int fd, int request, ...) {
      ensure_init();
      va_list ap;
-@@ -602,6 +667,19 @@
+@@ -602,6 +839,19 @@
          struct v4l2_frmsizeenum *s = (struct v4l2_frmsizeenum *)arg;
          if (!s) return real_ioctl(fd, request, arg);
          uint32_t orig_pf = s->pixel_format;
@@ -94,7 +322,7 @@
 +        if (orig_pf == V4L2_PIX_FMT_MJPEG && native_size(fd, &nw, &nh) == 0) {
 +            uint32_t n = 0;
 +            for (size_t i = 0; i < N_STD; i++) {
-+                if (std_sizes[i][0] > nw || std_sizes[i][1] > nh || n++ != s->index) continue;
++                if (!offers_size(fd, std_sizes[i][0], std_sizes[i][1], nw, nh) || n++ != s->index) continue;
 +                s->type = V4L2_FRMSIZE_TYPE_DISCRETE;
 +                s->discrete.width = std_sizes[i][0];
 +                s->discrete.height = std_sizes[i][1];
@@ -106,12 +334,12 @@
          if (orig_pf == V4L2_PIX_FMT_MJPEG) {
              s->pixel_format = V4L2_PIX_FMT_YUV420;
          }
-@@ -617,7 +695,14 @@
+@@ -617,7 +867,14 @@
          if (orig_pf == V4L2_PIX_FMT_MJPEG) {
              iv->pixel_format = V4L2_PIX_FMT_YUV420;
          }
 +        uint32_t iw = iv->width, ih = iv->height, nw, nh;
-+        if (orig_pf == V4L2_PIX_FMT_MJPEG && native_size(fd, &nw, &nh) == 0 && is_scaled_size(iw, ih, nw, nh)) {
++        if (orig_pf == V4L2_PIX_FMT_MJPEG && native_size(fd, &nw, &nh) == 0 && is_scaled_size(fd, iw, ih, nw, nh)) {
 +            iv->width = nw;
 +            iv->height = nh;
 +        }
@@ -121,14 +349,14 @@
          if (rc < 0 && iv->index == 0) {
              iv->type = V4L2_FRMIVAL_TYPE_DISCRETE;
              iv->discrete.numerator = 1;
-@@ -633,8 +718,15 @@
+@@ -633,8 +890,15 @@
          if (!fmt || fmt->type != V4L2_BUF_TYPE_VIDEO_CAPTURE)
              return real_ioctl(fd, request, arg);
          int req_mjpg = (fmt->fmt.pix.pixelformat == V4L2_PIX_FMT_MJPEG);
 +        uint32_t out_w = 0, out_h = 0, nw, nh;
          if (req_mjpg && req != (uint32_t)VIDIOC_G_FMT) {
              fmt->fmt.pix.pixelformat = V4L2_PIX_FMT_YUV420;
-+            if (native_size(fd, &nw, &nh) == 0 && is_scaled_size(fmt->fmt.pix.width, fmt->fmt.pix.height, nw, nh)) {
++            if (native_size(fd, &nw, &nh) == 0 && is_scaled_size(fd, fmt->fmt.pix.width, fmt->fmt.pix.height, nw, nh)) {
 +                out_w = fmt->fmt.pix.width;
 +                out_h = fmt->fmt.pix.height;
 +                fmt->fmt.pix.width = nw;
@@ -137,7 +365,7 @@
          }
          if (req == (uint32_t)VIDIOC_S_FMT) {
              struct v4l2_control rm = {
-@@ -655,6 +747,9 @@
+@@ -655,6 +919,9 @@
                      st->height = fmt->fmt.pix.height;
                      st->bytesperline = fmt->fmt.pix.bytesperline ? fmt->fmt.pix.bytesperline : fmt->fmt.pix.width;
                      st->sizeimage = fmt->fmt.pix.sizeimage;
@@ -147,7 +375,7 @@
                      st->frame_cnt = 0;
                      st->prev_valid = 0;
                      st->af_state = (st->vcm_fd >= 0) ? 1 : 0;
-@@ -663,10 +758,24 @@
+@@ -663,10 +930,24 @@
                  }
                  pthread_mutex_unlock(&g_lock);
                  __android_log_print(ANDROID_LOG_INFO, SHIM_TAG,
@@ -163,18 +391,65 @@
 +                v4l2_fd_state_t *st = find_fd_locked(fd);
 +                if (st && st->is_yuv420_fake_mjpg) { out_w = st->out_w; out_h = st->out_h; }
 +                pthread_mutex_unlock(&g_lock);
-             }
++            }
 +            if (out_w && out_h) {
 +                fmt->fmt.pix.width = out_w;
 +                fmt->fmt.pix.height = out_h;
 +                fmt->fmt.pix.bytesperline = out_w;
-+            }
+             }
 +            if (req_mjpg || (req == (uint32_t)VIDIOC_G_FMT && real_pf == V4L2_PIX_FMT_YUV420))
 +                fmt->fmt.pix.sizeimage = report_size(fmt->fmt.pix.sizeimage, fmt->fmt.pix.width, fmt->fmt.pix.height);
              if (req_mjpg || (req == (uint32_t)VIDIOC_G_FMT && real_pf == V4L2_PIX_FMT_YUV420)) {
                  fmt->fmt.pix.pixelformat = V4L2_PIX_FMT_MJPEG;
              }
-@@ -722,6 +831,13 @@
+@@ -695,11 +976,46 @@
+         if (rc < 0) {
+             __android_log_print(ANDROID_LOG_WARN, SHIM_TAG,
+                 "ioctl req=0x%x fd=%d rc=%d errno=%d", req, fd, rc, *__errno());
++        } else {
++            pthread_mutex_lock(&g_lock);
++            v4l2_fd_state_t *st = find_fd_locked(fd);
++            if (st) {
++                st->held = 0;
++                if (req == (uint32_t)VIDIOC_REQBUFS) st->nbufs = (int)((struct v4l2_requestbuffers *)arg)->count;
++                if (req != (uint32_t)VIDIOC_STREAMON) free_still_locked(st);
++            }
++            pthread_mutex_unlock(&g_lock);
++        }
++        return rc;
++    }
++
++    if (req == (uint32_t)VIDIOC_QBUF) {
++        int rc = real_ioctl(fd, request, arg);
++        if (rc == 0) {
++            pthread_mutex_lock(&g_lock);
++            v4l2_fd_state_t *st = find_fd_locked(fd);
++            if (st) {
++                if (st->held > 0) st->held--;
++                if (st->still_ready == 2 && st->still_idx == ((struct v4l2_buffer *)arg)->index) free_still_locked(st);
++            }
++            pthread_mutex_unlock(&g_lock);
+         }
+         return rc;
+     }
+ 
+     if (req == (uint32_t)VIDIOC_DQBUF) {
++        int photo = g_photo_request;
++        g_photo_request = 0;
++        if (photo) {
++            pthread_mutex_lock(&g_lock);
++            v4l2_fd_state_t *ps = find_fd_locked(fd);
++            photo = ps && ps->is_yuv420_fake_mjpg && ps->out_w > ps->width;
++            pthread_mutex_unlock(&g_lock);
++            if (photo && take_still(fd) != 0) {
++                *__errno() = 5 /* EIO */;
++                return -1;
++            }
++        }
+         int was_nb = 1;
+         pthread_mutex_lock(&g_lock);
+         v4l2_fd_state_t *st = find_fd_locked(fd);
+@@ -722,6 +1038,19 @@
              __android_log_print(ANDROID_LOG_WARN, SHIM_TAG,
                  "DQBUF fd=%d rc=%d errno=%d", fd, rc, *__errno());
          }
@@ -183,12 +458,18 @@
 +            pthread_mutex_lock(&g_lock);
 +            st = find_fd_locked(fd);
 +            if (st && st->is_yuv420_fake_mjpg && b->bytesused > st->rep_size) b->bytesused = st->rep_size;
++            if (st) st->held++;
++            if (st && st->still_ready == 1) {
++                st->still_ready = 2;
++                st->still_idx = b->index;
++                st->still_off = b->m.offset;
++            }
 +            pthread_mutex_unlock(&g_lock);
 +        }
          return rc;
      }
  
-@@ -730,6 +846,13 @@
+@@ -730,6 +1059,13 @@
  
  void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
      ensure_init();
@@ -202,7 +483,15 @@
      void *ptr = real_mmap(addr, len, prot, flags, fd, off);
      if (ptr != MAP_FAILED && fd >= 0) {
          pthread_mutex_lock(&g_lock);
-@@ -755,6 +878,7 @@
+@@ -740,6 +1076,7 @@
+                     g_maps[i].addr = ptr;
+                     g_maps[i].len = len;
+                     g_maps[i].fd = fd;
++                    g_maps[i].off = off;
+                     break;
+                 }
+             }
+@@ -755,6 +1092,7 @@
      for (int i = 0; i < MAX_TRACKED_MAPS; i++) {
          if (g_maps[i].in_use && g_maps[i].addr == addr) {
              g_maps[i].in_use = 0;
@@ -210,13 +499,122 @@
              break;
          }
      }
-@@ -1159,9 +1283,20 @@
+@@ -812,6 +1150,35 @@
+     }
+ }
+ 
++/*
++ * The rear camera sits in the keyboard half, so it is upside down compared to the screen once the keyboard is folded behind
++ * it. Android only knows one fixed angle per camera, so the picture is turned here instead. A magnet switch tells the
++ * yogabook driver about the fold, and the driver then takes both the keyboard and the pen driver away. When the keyboard
++ * is in use, one of the two is there.
++ */
++static int dir_exists(const char *path) {
++    ANDROID_DIR *d = real_opendir ? real_opendir(path) : NULL;
++    if (d) real_closedir(d);
++    return d != NULL;
++}
++
++static int keyboard_folded_back(void) {
++    return dir_exists("/sys/bus/i2c/devices/i2c-goodix_ts") && !dir_exists("/sys/bus/i2c/devices/i2c-goodix_ts/driver") &&
++           !dir_exists("/sys/bus/i2c/devices/i2c-wacom/driver");
++}
++
++/* Turn one plane by 180 degrees: swap the first row with the last one, both back to front, and so on. */
++static void turn_plane(uint8_t *p, int stride, int w, int h) {
++    for (int r = 0; r < h / 2; r++) {
++        uint8_t *a = p + (size_t)r * stride, *b = p + (size_t)(h - 1 - r) * stride;
++        for (int c = 0; c < w; c++) { uint8_t t = a[c]; a[c] = b[w - 1 - c]; b[w - 1 - c] = t; }
++    }
++    if (h & 1) {
++        uint8_t *a = p + (size_t)(h / 2) * stride;
++        for (int c = 0; c < w / 2; c++) { uint8_t t = a[c]; a[c] = a[w - 1 - c]; a[w - 1 - c] = t; }
++    }
++}
++
+ int MJPGToI420(const uint8_t *sample, size_t sample_size,
+                uint8_t *dst_y, int dst_stride_y,
+                uint8_t *dst_u, int dst_stride_u,
+@@ -820,9 +1187,12 @@
+                int dst_width, int dst_height) {
+     ensure_init();
+     uint32_t w = 0, h = 0, bpl = 0;
+-    int matched = 0;
++    int matched = 0, rear = 0;
++    uint8_t *still = NULL; /* a photo: this full-size picture replaces the frame */
++    size_t still_size = 0;
++    int still_sw = 256, still_u = 0, still_v = 0, still_again = 256;
+     pthread_mutex_lock(&g_lock);
+-    for (int i = 0; i < MAX_TRACKED_FDS; i++) {
++    for (int i = 0; i < MAX_TRACKED_MAPS; i++) {
+         if (g_maps[i].in_use &&
+             (const uint8_t *)sample >= (const uint8_t *)g_maps[i].addr &&
+             (const uint8_t *)sample < (const uint8_t *)g_maps[i].addr + g_maps[i].len) {
+@@ -831,14 +1201,45 @@
+                 w = st->width;
+                 h = st->height;
+                 bpl = st->bytesperline;
++                rear = st->input_idx == 1;
+                 matched = 1;
++                if (st->still_ready == 2 && st->still_off == g_maps[i].off && dst_width == (int)BIG_W && dst_height == (int)BIG_H) {
++                    still = st->still;
++                    still_size = st->still_size;
++                    st->still = NULL;
++                    st->still_ready = 0;
++                    w = st->still_w;
++                    h = st->still_h;
++                    bpl = st->still_bpl;
++                    if (st->sw_gain_q8 > 256) still_sw = st->sw_gain_q8;
++                    still_u = st->u_bias_q8;
++                    still_v = st->v_bias_q8;
++                    still_again = st->cur_again;
++                }
+             }
+             break;
+         }
+     }
+     pthread_mutex_unlock(&g_lock);
+ 
++    if (matched && !still && dst_width == (int)BIG_W && dst_height == (int)BIG_H && w < BIG_W) {
++        /* Live picture while an app has asked for photos in 3200x2400: work in half that size, then double it. */
++        static uint8_t *half;
++        int hw = BIG_W / 2, hh = BIG_H / 2;
++        size_t ys = (size_t)hw * hh;
++        if (!half) {
++            void *p = real_mmap(NULL, ys * 3 / 2, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++            if (p == MAP_FAILED) return -1;
++            half = p;
++        }
++        uint8_t *hu = half + ys, *hv = hu + ys / 4;
++        if (MJPGToI420(sample, sample_size, half, hw, hu, hw / 2, hv, hw / 2, hw, hh, hw, hh) != 0) return -1;
++        return I420Scale(half, hw, hu, hw / 2, hv, hw / 2, hw, hh, dst_y, dst_stride_y, dst_u, dst_stride_u,
++                         dst_v, dst_stride_v, dst_width, dst_height, 0 /* kFilterNone */);
++    }
++
+     if (matched && w > 0 && h > 0) {
++        if (still) sample = still;
+         int ae_sfd = -1, vcm_sfd = -1, af_target = -1;
+         int new_vb = -1, new_exp = -1, new_again = -1, new_dgain = -1;
+         int new_rbal = -1, new_bbal = -1, reset_tp = 0, query_exp_after_vb = 0;
+@@ -1159,9 +1560,32 @@
          int copy_w = (dst_width < (int)w) ? dst_width : (int)w;
          int copy_h = (dst_height < (int)h) ? dst_height : (int)h;
          if (copy_w <= 2 || copy_h <= 2) return -1;
 -        int rc = I420Copy(src_y, stride_y, src_u, stride_uv, src_v, stride_uv,
 +        int rc;
-+        if (copy_w == (int)w && copy_h == (int)h) {
++        if (still) {
++            /* Same color and brightness correction as the live picture. Only the edge is cut off, nothing is scaled. */
++            sw_gain_q8 = still_sw;
++            u_bias_q8 = still_u;
++            v_bias_q8 = still_v;
++            cur_again_snap = still_again;
++            do_sharp = (still_again <= 512 && still_sw <= 384);
++            int cx = (((int)w - copy_w) / 2) & ~1, cy = (((int)h - copy_h) / 2) & ~1;
++            rc = I420Copy(src_y + (size_t)cy * stride_y + cx, stride_y,
++                          src_u + (size_t)(cy / 2) * stride_uv + cx / 2, stride_uv,
++                          src_v + (size_t)(cy / 2) * stride_uv + cx / 2, stride_uv,
++                          dst_y, dst_stride_y, dst_u, dst_stride_u, dst_v, dst_stride_v, copy_w, copy_h);
++        } else if (copy_w == (int)w && copy_h == (int)h) {
 +            rc = I420Copy(src_y, stride_y, src_u, stride_uv, src_v, stride_uv,
                            dst_y, dst_stride_y, dst_u, dst_stride_u, dst_v, dst_stride_v,
                            copy_w, copy_h);
@@ -232,3 +630,39 @@
          if (rc == 0) {
              uint8_t y_lut[256], u_lut[256], v_lut[256];
              build_tone_luts(sw_gain_q8, u_bias_q8, v_bias_q8, 16, y_lut, u_lut, v_lut);
+@@ -1310,7 +1734,13 @@
+                     dst_v[(size_t)(ch - 1) * dst_stride_v + c] = v_lut[dst_v[(size_t)(ch - 1) * dst_stride_v + c]];
+                 }
+             }
++            if (rear && keyboard_folded_back()) {
++                turn_plane(dst_y, dst_stride_y, copy_w, copy_h);
++                turn_plane(dst_u, dst_stride_u, cw, ch);
++                turn_plane(dst_v, dst_stride_v, cw, ch);
++            }
+         }
++        if (still) real_munmap(still, still_size);
+         return rc;
+     }
+ 
+@@ -1328,6 +1758,21 @@
+     return real_alloc_meta(entry_capacity + 64, data_capacity + 4096);
+ }
+ 
++/*
++ * For every request, the camera service looks up the frame rate and then takes the next frame, in the same thread. That is
++ * the moment to notice that the request is for a photo.
++ */
++int find_camera_metadata_entry(void *meta, uint32_t tag, meta_entry_t *entry) {
++    ensure_init();
++    if (!real_find_meta) return -1;
++    if (tag == 0x10005 /* ANDROID_CONTROL_AE_TARGET_FPS_RANGE */) {
++        meta_entry_t e;
++        g_photo_request = real_find_meta(meta, 0x1000d /* ANDROID_CONTROL_CAPTURE_INTENT */, &e) == 0 && e.count == 1 &&
++                          e.data.u8[0] == 2 /* STILL_CAPTURE */;
++    }
++    return real_find_meta(meta, tag, entry);
++}
++
+ int add_camera_metadata_entry(void *dst, uint32_t tag, const void *data, size_t data_count) {
+     ensure_init();
+     if (!real_add_meta) return -1;
