@@ -1,0 +1,58 @@
+#!/bin/busybox sh
+# One-time backup for the Yoga Book YB1-X90F. Runs from memory; installs nothing.
+# Reads every partition except android_data and saves copies in android_data (the tablet's normal storage),
+# then restarts the tablet. All other partitions are set read-only first.
+export PATH=/bin
+set -o pipefail
+mount -t proc proc /proc; mount -t sysfs sysfs /sys; mdev -s
+LOG=/log.txt; : > $LOG
+(sleep 1800; reboot -f) &   # failsafe: never stay here longer than 30 minutes
+say() { echo "yb-backup: $*" >> $LOG; echo "<2>yb-backup: $*" > /dev/kmsg; }
+finish() { say "$1"; sync; umount /data 2>/dev/null; sync; sleep 1; reboot -f; sleep 60; }
+
+for i in $(seq 1 40); do mdev -s; [ -b /dev/mmcblk0p14 ] && break; sleep 1; done
+[ -c /dev/watchdog ] && watchdog -t 10 -T 60 /dev/watchdog && say "watchdog is being fed"
+B=/sys/class/block
+pname() { sed -n 's/^PARTNAME=//p' $B/$1/uevent; }
+[ -b /dev/mmcblk0p14 ] || finish "STOP: storage not found, nothing written"
+[ "$(pname mmcblk0p14)" = android_data ] && [ "$(cat $B/mmcblk0p14/size)" = 111044608 ] || finish "STOP: partition 14 is not the expected android_data, nothing written"
+for n in 1:android_bootloader 2:android_bootloader2 13:android_system; do
+  [ "$(pname mmcblk0p${n%%:*})" = "${n#*:}" ] || finish "STOP: partition ${n%%:*} is not ${n#*:}, nothing written"
+done
+for d in /dev/mmcblk0p? /dev/mmcblk0p1[0-3] /dev/mmcblk0boot?; do [ -b $d ] && blockdev --setro $d; done
+
+# Android's own policy (from the stock boot file) must be loaded before files can be labelled. Memory only, log-only mode.
+mount -t selinuxfs selinuxfs /sys/fs/selinux && dd if=/sepolicy of=/sys/fs/selinux/load bs=8M count=1 2>/dev/null && say "labels ready, enforcing=$(cat /sys/fs/selinux/enforce)" || say "no policy, labels may be missing"
+mkdir -p /data
+mount -t ext4 -o noatime,nosuid,nodev /dev/mmcblk0p14 /data || finish "STOP: could not open android_data"
+[ -d /data/media/0 ] || finish "STOP: no /data/media/0"
+D=/data/media/0/yb-backup
+[ -e $D/DONE ] && finish "STOP: a finished backup is already there"
+[ "$(stat -f -c %a /data)" -gt 2000000 ] || finish "STOP: less than 8 GB free"
+rm -rf $D; mkdir -p $D/efivars || finish "STOP: cannot create the folder"
+ok=1
+save() { # device, output name, expected bytes, extra dd options
+  local src=$1 out=$2 want=$3; shift 3
+  local h; h=$(dd if=$src bs=1M "$@" 2>/dev/null | tee $D/$out | sha256sum) || { ok=0; say "FAILED $out"; return; }
+  [ "$(stat -c %s $D/$out)" = "$want" ] || { ok=0; say "WRONG SIZE $out"; return; }
+  echo "${h%% *}  $out" >> $D/SHA256SUMS.txt; say "saved $out"
+}
+# Smallest and unique ones first, the big system partition last.
+S=$(cat $B/mmcblk0/size)
+save /dev/mmcblk0 gpt-start.img 1048576 count=1
+h=$(dd if=/dev/mmcblk0 bs=512 skip=$((S - 34)) count=34 2>/dev/null | tee $D/gpt-end.img | sha256sum); echo "${h%% *}  gpt-end.img" >> $D/SHA256SUMS.txt
+for b in mmcblk0boot0 mmcblk0boot1; do [ -b /dev/$b ] && save /dev/$b $b.img $(($(cat $B/$b/size) * 512)); done
+for p in 5 7 8 9 10 6 3 4 1 2 12 11 13; do
+  save /dev/mmcblk0p$p p$p-$(pname mmcblk0p$p).img $(($(cat $B/mmcblk0p$p/size) * 512))
+done
+for v in /sys/firmware/efi/vars/*-*; do [ -f $v/data ] || continue; n=${v##*/}; cat $v/data > $D/efivars/$n.data 2>/dev/null; cat $v/attributes > $D/efivars/$n.attributes 2>/dev/null; done
+say "firmware settings saved: $(ls $D/efivars | wc -l) files"
+for i in $(seq 1 14); do echo "p$i $(cat $B/mmcblk0p$i/start) $(cat $B/mmcblk0p$i/size) $(pname mmcblk0p$i)"; done > $D/layout.txt
+dmesg > $D/kernel.txt; cp $LOG $D/log.txt
+sync
+[ $ok = 1 ] && echo complete > $D/DONE
+# Make the copies readable by Android: same owner, rights and label as other files in shared storage.
+chown -R 1023:1023 $D; find $D -type d -exec chmod 775 {} \; ; find $D -type f -exec chmod 664 {} \;
+find $D -exec setfattr -n security.selinux -v u:object_r:media_rw_data_file:s0 {} \; 2>>$D/log.txt || say "label problem"
+[ $ok = 1 ] && finish "FINISHED OK"
+finish "FINISHED WITH ERRORS"

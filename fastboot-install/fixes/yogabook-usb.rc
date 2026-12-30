@@ -1,0 +1,6 @@
+service yogabook_usb /system/bin/sh /vendor/bin/yogabook-usb.sh
+    class late_start
+    user root
+    group root system shell
+    oneshot
+    seclabel u:r:init:s0

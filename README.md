@@ -1,5 +1,7 @@
 # Lenovo Yoga Book LineageOS 24.0 PC (`lineage_pc_x86_64`)
 
+> **YB1-X90F, no USB hub or keyboard?** [fastboot-install](fastboot-install/README.md) is a step-by-step kit that installs this build with one USB cable and adds touchscreen, mousepad and USB debugging fixes for that model. It was added in this fork.
+
 Custom LineageOS 24.0 (Android 17) distribution builder, kernel packages, hardware HALs, firmware, overlays, and bootloader tooling tailored for the **Lenovo Yoga Book** (`YB1-X91L`, `YB1-X90F`, `YB1-X91F`, Cherry Trail Atom x5-Z8550).
 
 Built on top of upstream [`mateusseiboth/android_device_pc_x86_64`](https://github.com/mateusseiboth/android_device_pc_x86_64) (`lineage-24.0`) and base `lineage-pc-gapps-*.iso` releases from SourceForge [`capivaos`](https://sourceforge.net/projects/capivaos/).

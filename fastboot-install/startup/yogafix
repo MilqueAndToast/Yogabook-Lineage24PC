@@ -1,0 +1,36 @@
+#!/bin/busybox sh
+# Runs just before Android starts. Puts the Yoga Book touch settings and the patched keyboard program into Android's
+# system image if they are not there yet, then starts Android as usual. If anything fails, Android still starts unchanged.
+B=/bin/busybox; F=/yogafix-files; M=/yf
+$B mkdir -p /proc /dev $M/p $M/s
+$B mount -t proc proc /proc; $B mount -t devtmpfs devtmpfs /dev
+say() { echo "yogafix: $*" > /dev/kmsg; }
+fix() {
+  n=0; p=
+  while [ $n -lt 40 ]; do for d in /dev/mmcblk[0-9]p14 /dev/nvme0n1p14; do [ -b $d ] && p=$d && break 2; done; $B sleep 0.5; n=$((n+1)); done
+  [ -n "$p" ] || { say "Android partition not found"; return 1; }
+  $B mount -t ext4 -o rw,noatime $p $M/p || { say "cannot open $p"; return 1; }
+  img=$M/p/lineage/system.img
+  if [ -f $img ] && $B mount -t ext4 -o ro,loop $img $M/s; then
+    v=$M/s/system/vendor; todo=
+    for f in $(cd $F && $B find . -type f); do $B cmp -s $F/$f $v/$f || todo="$todo $f"; done
+    if [ -z "$todo" ]; then say "already in place"; $B umount $M/s
+    else
+      $B umount $M/s
+      if $B mount -t ext4 -o rw,loop $img $M/s; then
+        for f in $todo; do
+          # existing files are rewritten in place, so owner, mode and security label stay as they were
+          c=vendor_configs_file; case $f in *bin/*|*lib/*) c=vendor_file;; esac
+          [ -e $v/$f ] || { : > $v/$f; $B chown 0:2000 $v/$f; $B chmod 644 $v/$f; /setctx $v/$f u:object_r:$c:s0; }
+          $B cat $F/$f > $v/$f; $B sync
+          $B cmp -s $F/$f $v/$f && say "installed $f" || say "FAILED $f"
+        done
+        $B sync; $B umount $M/s
+      else say "cannot open the system image for writing"; fi
+    fi
+  else say "system image not found"; fi
+  $B sync; $B umount $M/p || say "partition still busy"
+}
+fix
+$B umount /dev; $B umount /proc
+exec /init "$@"
