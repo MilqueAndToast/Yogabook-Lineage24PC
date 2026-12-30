@@ -1,3 +1,4 @@
+SPDX-License-Identifier: GPL-2.0
 usb: dwc3: pci: turn off USB2 link power saving on Bay Trail and Cherry Trail
 
 Without this, replies from the Yoga Book (YB1-X90F) only reached the PC when the PC sent

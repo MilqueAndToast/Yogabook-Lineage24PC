@@ -192,4 +192,10 @@ Edit the files in [fixes](fixes) or [startup](startup), delete `done-boot` in th
 
 ## Not included
 
-Lenovo's files (`boot.img`, `loader.efi`), the Android image and the kernel source are not in this folder. The scripts take them from your own tablet, from Lenovo's package or from the original downloads. `dwc3-pci-cherrytrail-lpm.patch` changes Linux kernel code, which is GPL-2.0.
+Lenovo's files (`boot.img`, `loader.efi`), the Android image and the kernel source are not in this folder. The scripts take them from your own tablet, from Lenovo's package or from the original downloads.
+
+## License
+
+The files in this folder are under the [MIT license](LICENSE), with one exception: [fixes/dwc3-pci-cherrytrail-lpm.patch](fixes/dwc3-pci-cherrytrail-lpm.patch) changes Linux kernel code, so it is under [GPL-2.0](LICENSE-GPL-2.0.txt).
+
+This covers only this folder. The rest of the repository comes from [the original project](https://github.com/balajigb1967/Yogabook-Lineage24PC), which had no license when this folder was added. The images you build also contain other people's software, such as Android, Linux and Google's apps, which keeps its own terms.
