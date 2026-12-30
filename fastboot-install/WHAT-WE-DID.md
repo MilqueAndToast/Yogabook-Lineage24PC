@@ -45,6 +45,8 @@ The start entry contains an ID that belongs to one tablet's partition, so [tools
 
 **Getting back to fastboot.** After the data partition is replaced, Lenovo's Android can no longer start, and an unfinished installation can leave the tablet restarting again and again. Ours did. Holding both volume buttons and Power with the tablet off opens a lower-level mode (DnX), and from there the tablet's own `loader.efi` brings fastboot back in about 10 seconds. The button combination can take a few tries, but it is the way back that we came to rely on.
 
+**Fastboot without buttons.** Once Android 17 runs, a restart into fastboot no longer needs the button combination. A small script ([fixes/fastboot](fixes/fastboot)) leaves a one-time note for the start menu, which then opens the tablet's own fastboot program. The note is cleared before it is used, so a failure cannot trap the tablet in fastboot.
+
 ## The image that wrote "successfully" but was damaged
 
 This was the hardest part. The usual way to write a large image is `fastboot -S 200M flash userdata`, which sends it in parts. Every part reported success. Then the start-up stopped with "install folder not found on any disk".
@@ -59,11 +61,12 @@ We first blamed Lenovo's Android for resetting the partition. A storage check th
 
 ### Touchscreen
 
-This took three separate fixes, and each one hid the next.
+This took four separate fixes, and each one hid the next.
 
 1. **There was no driver.** This model has a HiDeep touchscreen. We built Linux's own `hideep` driver for the project's kernel, together with `lp855x_bl` for the backlight.
 2. **The driver never started.** Linux makes a device wait until the parts it depends on are ready. In this kernel (7.4-rc3), the setup code for these tablets never marks one of those parts as ready, so the touch and keyboard drivers waited forever. The start option `fw_devlink=permissive` turns the rule off.
 3. **The driver worked, but touch still did nothing useful.** The panel is mounted sideways. Android's log showed that it turned the Goodix touchscreen by 90 degrees but not the HiDeep one, because it had no settings file for it. [fixes/HiDeep_Touchscreen.idc](fixes/HiDeep_Touchscreen.idc) adds that file.
+4. **Now and then, touch got stuck.** A tap opened a right-click menu, and then the screen ignored fingers for a while. We recorded what the touchscreen sends and found that it labels each new touch as a pen for the first few hundredths of a second, and only then as a finger. Android's log showed it rejecting touches 15 ms after they began, at the moment the label changes, and dropping the end of the touch as well. The app was left with a finger that never lifted. This screen has no pen sensor, so [a one-line driver patch](fixes/touch/hideep-always-finger.patch) now always reports a finger.
 
 ### Mousepad
 
@@ -74,6 +77,32 @@ The cursor appeared but did not move. There were two causes.
 
 The `Palm_Width` of 320 in that file is in millimeters, not in the mousepad's own units. The mousepad counts 8 units to a millimeter, so the new limit is about 2560 units, well above any finger we recorded. The drawback is that Android no longer rejects a resting palm by its size.
 
+### Sound and key vibration
+
+The build has the right audio drivers, but nothing used them. On the Windows models, the firmware tells Linux which sound chip is fitted and how it is wired. The X90F's Android firmware leaves that out, along with the headset switch and the two small motors under the keys.
+
+[fixes/sound/yogabook-x90-audio.c](fixes/sound/yogabook-x90-audio.c) is a small driver that adds the missing descriptions and then lets the Intel audio driver try again. The wiring details come from Yauhen Kharuzhy's [Linux work on this model](https://github.com/jekhor/yogabook-linux-kernel). It has to load before anything else touches the same pins, so it is the first line of the build's own audio script. On our tablet, music plays through the speakers and the keys vibrate.
+
+### Cameras
+
+The camera app said that there was no camera. The tablet has two:
+
+| Camera | Sensor | Live picture | Speed we measured |
+|---|---|---|---|
+| Rear | OV8858, 8 megapixels, autofocus | 1616x1208 | 24 frames a second |
+| Front | OV2740, 2 megapixels, fixed focus | 1920x1080 | 30 frames a second |
+
+There were four problems, one behind the other.
+
+1. **The firmware describes both cameras wrongly.** Michal Bicz had already worked out what is wrong and how to correct it, in [yogabook-camera](https://github.com/mbicz/yogabook-camera). [fixes/camera/camtable.c](fixes/camera/camtable.c) does the same on the tablet itself. It copies the tablet's own firmware table, corrects the copy, and leaves it for the start menu to load. The firmware is never changed, and a table that does not look exactly as expected is left alone. The table contains memory addresses, so the copy is made again if those change.
+2. **The drivers do not know this model.** The names, the clock, the data speed and the focus motor all differ from the Windows models. [fixes/camera/yb1-x90f-cameras.patch](fixes/camera/yb1-x90f-cameras.patch) adds them on top of the project's own camera patches.
+3. **The camera library picked a size that gives no picture.** It took the first size on the rear camera's list, the full 8 megapixels. In that size our tablet delivers a single picture and then stops. [fixes/camera/shim.patch](fixes/camera/shim.patch) uses the largest size that gives a live picture, and scales it to whatever an app asks for, without stretching.
+4. **Android refuses pictures that seem too large.** Its camera service checks each picture against a limit that depends on the size. The library now stays under it.
+
+A wrong table can stop Linux from starting, so there is a safety net: if a start with the corrected table does not get far enough, the start menu leaves the table out next time. Android then runs without cameras.
+
+Video is choppy, about 4 to 5 frames a second, although the cameras deliver 24 and 30. We think the processor is too slow to compress video without help from the graphics chip, but we have not confirmed that.
+
 ### USB debugging
 
 The PC did not see the tablet at all, because the build had no driver for the tablet's USB device port. We built `dwc3` and `dwc3-pci`, and [fixes/yogabook-usb.sh](fixes/yogabook-usb.sh) sets up the connection when Android starts.
@@ -82,7 +111,7 @@ It then worked through a dock but stalled when plugged straight into the PC: rep
 
 ### Building drivers for someone else's kernel
 
-A driver loads only if it matches the kernel. [tools/kernelinfo.py](tools/kernelinfo.py) reads the settings and function fingerprints out of the project's finished kernel. [startup/build-modules.sh](startup/build-modules.sh) builds the four drivers from the same Linux version and stops if any fingerprint differs.
+A driver loads only if it matches the kernel. [tools/kernelinfo.py](tools/kernelinfo.py) reads the settings and function fingerprints out of the project's finished kernel. [startup/build-modules.sh](startup/build-modules.sh) builds our drivers from the same Linux version and stops if any fingerprint differs.
 
 ### Speed
 
@@ -90,9 +119,9 @@ Opening a panel takes about 60 ms a frame, where 16 ms would look smooth. The pr
 
 ## How the fixes get into Android
 
-The touchscreen and backlight drivers are built into the Android image. The other fixes are kept in the small start partition instead, in `yogafix.img`.
+The backlight driver and a first copy of the touchscreen driver are built into the Android image. All other fixes are kept in the small start partition instead, in `yogafix.img`.
 
-Before every start, [startup/yogafix](startup/yogafix) compares its files with the ones in the Android image and copies over any that are missing or different. Then it starts Android. If a step fails, Android still starts.
+Before every start, [startup/yogafix](startup/yogafix) compares its files with the ones in the Android image and copies over any that are missing or different. It also prepares the camera table. Then it starts Android. If a step fails, Android still starts.
 
 We did it this way for speed. Rewriting the Android partition takes about nine minutes and erases your data. Rewriting the start partition takes about 20 seconds and keeps it. That made it practical to try one fix after another.
 
@@ -116,17 +145,18 @@ In a virtual machine, a test program got root control from the same kernel witho
 
 | Where | What |
 |---|---|
-| On the tablet | Backup, BIOS entry, writing, both kinds of start entry, DnX recovery, startup, picture, backlight, keyboard keys, touchscreen, Wi-Fi connection, USB debugging through a dock |
+| On the tablet | Backup, BIOS entry, writing, both kinds of start entry, DnX recovery, startup, picture, backlight, keyboard keys, touchscreen, speakers, key vibration, both cameras (live picture, photos, video), Wi-Fi connection, USB debugging through a dock, restarting into fastboot by command |
 | On the tablet, with simulated fingers | Mousepad cursor and tap to click, at the sizes that a real finger gave |
-| In a virtual machine | The backup program with a stand-in tablet, driver loading, startup, the version without root |
-| On a PC | The old bootloader's behavior with large images, and a clean build compared with the images on the working tablet |
+| In a virtual machine | The backup program with a stand-in tablet, driver loading, startup, the version without root, the camera safety net |
+| On a PC | The camera library with every picture size, the old bootloader's behavior with large images, and a clean build compared with the images on the working tablet |
 | Against a simulated tablet only | The combined Windows script, `yogabook.ps1`. The real installation used separate scripts that did the same steps |
 
 ## Still open
 
 - The mousepad with a real finger, now that the palm fix is in place
 - USB debugging with the tablet plugged straight into a PC
-- Sound, sleep, pen and charging. The X90F may need an extra sound driver
+- Smoother video, and photos in the full 8 megapixels. A single full-size picture does arrive, so it may be possible
+- Headphones, sleep, pen and charging
 - A full return to Lenovo's Android
 - `yogabook.ps1` and the version without root on a real tablet
-- The status bar stopped reacting to touch once. Turning the screen off and on fixed it, and we do not know the cause
+- Chrome crashed again and again on our tablet after it updated itself. We have not looked into it yet

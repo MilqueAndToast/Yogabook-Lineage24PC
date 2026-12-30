@@ -34,11 +34,11 @@ do_source() {   # the exact Linux version the project's kernel was built from
 }
 do_modules() {
   python3 -I "$here/tools/kernelinfo.py" "$bundle/kernel/kernel-7.4" "$work/kernel.config" "$work/kernel.symvers"
-  bash "$here/startup/build-modules.sh" "$kernel" "$work/kernel.config" "$work/kernel.symvers" $release "$work/modules"
+  bash "$here/startup/build-modules.sh" "$kernel" "$work/kernel.config" "$work/kernel.symvers" $release "$bundle/kernel/modules_74_flat.tar.xz" "$work/modules"
 }
 do_system()  { bash "$here/system/build-system.sh" "$iso" "$work/modules" "$work/system.img" "$key"; }
 do_boot() {
-  bash "$here/startup/build-yogafix.sh" "$bundle/halo_keyboard/halo-keyboard-handler" "$work/modules" "$work/yogafix.img"
+  bash "$here/startup/build-yogafix.sh" "$bundle/halo_keyboard/halo-keyboard-handler" "$work/modules" "$iso" "$work/yogafix.img"
   bash "$here/startup/build-bootloader2.sh" "$iso" "$work/yogafix.img" "$mkimage" "$out/bootloader2.img"
   bash "$here/startup/build-bootloader2.sh" "$iso" "$work/yogafix.img" "$mkimage" "$out/bootloader2-noroot.img" noroot
 }

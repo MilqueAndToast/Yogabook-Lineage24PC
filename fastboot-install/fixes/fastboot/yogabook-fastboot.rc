@@ -1,0 +1,9 @@
+service yogabook_fastboot /system/bin/sh /vendor/bin/yogabook-fastboot.sh
+    user root
+    group root system shell
+    oneshot
+    disabled
+    seclabel u:r:init:s0
+
+on property:debug.yogabook.fastboot=1
+    start yogabook_fastboot

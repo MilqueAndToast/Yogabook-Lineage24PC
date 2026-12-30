@@ -6,9 +6,10 @@
 #   Install      ERASES the tablet's Android data, writes Android 17 and starts it once
 #   MakeDefault  always start Android 17 (run this after it has started well once)
 #   Update       write only the start partition again, for example after changing a fix
+#   Fastboot     restart a running Android 17 into fastboot, without buttons (needs USB debugging)
 #   -NoRoot      with Install or Update: use the start partition that never starts KernelSU (root)
 param(
-    [Parameter(Mandatory)][ValidateSet('Check', 'Backup', 'Bios', 'Install', 'MakeDefault', 'Update')][string]$Action, [switch]$NoRoot,
+    [Parameter(Mandatory)][ValidateSet('Check', 'Backup', 'Bios', 'Install', 'MakeDefault', 'Update', 'Fastboot')][string]$Action, [switch]$NoRoot,
     [string]$Kit = '.\kit', [string]$Backup = '.\yogabook-backup', [int]$Minutes = 60,
     [string]$Serial, [string]$DnxSerial   # only needed if your tablet's serial number does not start with YETI
 )
@@ -108,6 +109,12 @@ switch ($Action) {
     'MakeDefault' {
         Test-Sums "$Kit\tablet"; $id = Wait-Tablet
         Invoke-Fastboot '-s', $id, 'flash', 'oemvars', "$Kit\tablet\boot-entry-default.txt"; Invoke-Fastboot '-s', $id, 'reboot'
+    }
+    'Fastboot' {
+        $d = @(adb devices | Select-String '^(\S+)\s+device$' | ForEach-Object { $_.Matches[0].Groups[1].Value } | Where-Object { adb -s $_ shell 'ls /vendor/bin/yogabook-fastboot.sh 2>/dev/null' })
+        if ($d.Count -ne 1) { throw "$($d.Count) tablets with this kit found over adb, 1 expected; use DnX mode instead" }
+        adb -s $d[0] shell setprop debug.yogabook.fastboot 1
+        $id = Wait-Tablet; Write-Host 'To leave fastboot without changing anything: fastboot reboot'
     }
     'Update' {
         Test-Sums $Kit $boot; $id = Wait-Tablet

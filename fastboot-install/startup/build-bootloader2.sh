@@ -23,6 +23,8 @@ if [ "${5:-}" = noroot ]; then
   [ "$(grep -c initcall_blacklist "$w/grub.cfg")" = "$(grep -c '^ *linux ' "$w/grub.cfg")" ]
 fi
 mcopy -i "$I" "$w/grub.cfg" ::boot/grub/grub.cfg
+{ printf '# GRUB Environment Block\ncam_try=0\n'; head -c 989 /dev/zero | tr '\0' '#'; } > "$w/grubenv"; [ "$(stat -c %s "$w/grubenv")" = 1024 ]   # GRUB only accepts exactly 1024 bytes
+mcopy -i "$I" "$w/grubenv" ::boot/grub/grubenv
 mcopy -i "$I" "$w/iso/lineage/kernel" "$w/iso/lineage/initrd.img" ::lineage/
 mcopy -i "$I" "$2" ::lineage/yogafix.img
 mcopy -i "$I" "$w/id" ::lineage/yogabook-boot.id

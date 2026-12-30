@@ -1,6 +1,6 @@
 # Lenovo Yoga Book LineageOS 24.0 PC (`lineage_pc_x86_64`)
 
-> **YB1-X90F, no USB hub or keyboard?** This fork adds a kit that installs this build with one USB cable and fixes the touchscreen, mousepad and USB debugging on that model.
+> **YB1-X90F, no USB hub or keyboard?** This fork adds a kit that installs this build with one USB cable. It gets the touchscreen, mousepad, both cameras, the speakers, key vibration and USB debugging working on that model.
 >
 > - [Install guide](fastboot-install/README.md): step-by-step instructions
 > - [What we did, and why](fastboot-install/WHAT-WE-DID.md): what went wrong, how each cause was found, and what was changed

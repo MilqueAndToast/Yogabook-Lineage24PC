@@ -1,0 +1,17 @@
+Touchscreen driver for the Yoga Book YB1-X90F, against Linux 7.4-rc3. SPDX-License-Identifier: GPL-2.0
+
+--- a/drivers/input/touchscreen/hideep.c
++++ b/drivers/input/touchscreen/hideep.c
+@@ -700,7 +700,11 @@
+ 	regulator_disable(ts->vcc_vdd);
+ }
+ 
+-#define __GET_MT_TOOL_TYPE(type) ((type) == 0x01 ? MT_TOOL_FINGER : MT_TOOL_PEN)
++/*
++ * Yoga Book YB1-X90F: this panel has no pen, but its controller labels each new touch as something else than a finger
++ * for the first reports. Android then sees a pen turn into a finger and drops the rest of the touch, also its end.
++ */
++#define __GET_MT_TOOL_TYPE(type) MT_TOOL_FINGER
+ 
+ static void hideep_report_slot(struct input_dev *input,
+ 			       const struct hideep_event *event)

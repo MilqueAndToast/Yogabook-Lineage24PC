@@ -1,0 +1,1468 @@
+Camera drivers for the Lenovo Yoga Book YB1-X90F, against Linux 7.4-rc3. SPDX-License-Identifier: GPL-2.0
+
+Contains the camera patches from ../../../bundle/kernel (0010, 0011 and 0013 to 0017) plus what the X90F needs:
+ - INT33BE is the rear OV8858 and INT33FB the front OV2740; two data lanes at 288 MHz each
+ - the rear camera's clock and the lens motor (WV517S at 0x0c), which the firmware does not describe
+ - camera devices are only created when the corrected firmware table is loaded (see startup/yogafix)
+ - a lens motor that does not answer no longer blocks both cameras
+What the X90F's firmware gets wrong was worked out by Michal Bicz: https://github.com/mbicz/yogabook-camera
+
+--- a/drivers/media/i2c/ov2740.c
++++ b/drivers/media/i2c/ov2740.c
+@@ -17,6 +17,7 @@
+ #include <media/v4l2-fwnode.h>
+ 
+ #define OV2740_LINK_FREQ_360MHZ		360000000ULL
++#define OV2740_LINK_FREQ_288MHZ		288000000ULL
+ #define OV2740_LINK_FREQ_180MHZ		180000000ULL
+ #define OV2740_SCLK			72000000LL
+ #define OV2740_MCLK			19200000
+@@ -91,6 +92,7 @@
+ 
+ enum {
+ 	OV2740_LINK_FREQ_360MHZ_INDEX,
++	OV2740_LINK_FREQ_288MHZ_INDEX,
+ 	OV2740_LINK_FREQ_180MHZ_INDEX,
+ };
+ 
+@@ -130,8 +132,14 @@
+ 	/* Link frequency needed for this resolution */
+ 	u32 link_freq_index;
+ 
++	/* Optional common settings applied before the mode-specific settings */
++	const struct ov2740_reg_list init_reg_list;
++
+ 	/* Sensor register settings for this resolution */
+ 	const struct ov2740_reg_list reg_list;
++
++	/* Bayer order produced by this mode */
++	u32 code;
+ };
+ 
+ static const struct ov2740_reg mipi_data_rate_720mbps[] = {
+@@ -142,6 +150,14 @@
+ 	{0x0312, 0x11},
+ };
+ 
++static const struct ov2740_reg mipi_data_rate_576mbps[] = {
++	{0x0302, 0x1e},
++	{0x0303, 0x00},
++	{0x030d, 0x1e},
++	{0x030e, 0x02},
++	{0x0312, 0x01},
++};
++
+ static const struct ov2740_reg mipi_data_rate_360mbps[] = {
+ 	{0x0302, 0x4b},
+ 	{0x0303, 0x01},
+@@ -458,6 +474,36 @@
+ 	{0x4003, 0x40},	/* set Black level to 0x40 */
+ };
+ 
++/*
++ * Lenovo's Yoga Book vendor driver uses the generic initialization settings
++ * above followed by these mode overrides.  Unlike the generic 720 Mbps mode,
++ * this is a 576 Mbps two-lane mode with BGGR output from the optical array.
++ */
++static const struct ov2740_reg mode_1932x1092_regs_288mhz[] = {
++	{0x0302, 0x1e},
++	{0x0303, 0x00},
++	{0x030d, 0x1e},
++	{0x030e, 0x02},
++	{0x0312, 0x01},
++	{0x3808, 0x07},
++	{0x3809, 0x8c},
++	{0x380a, 0x04},
++	{0x380b, 0x44},
++	{0x380c, 0x04},
++	{0x380d, 0x38},
++	{0x380e, 0x06},
++	{0x380f, 0xf0},
++	{0x3810, 0x00},
++	{0x3811, 0x02},
++	{0x3812, 0x00},
++	{0x3813, 0x02},
++	{0x481f, 0x29},
++	{0x4820, 0x01},
++	{0x4837, 0x1b},
++	{0x5000, 0x7f},
++	{0x58f4, 0x32},
++};
++
+ static const char * const ov2740_test_pattern_menu[] = {
+ 	"Disabled",
+ 	"Color Bar",
+@@ -468,6 +514,7 @@
+ 
+ static const s64 link_freq_menu_items[] = {
+ 	OV2740_LINK_FREQ_360MHZ,
++	OV2740_LINK_FREQ_288MHZ,
+ 	OV2740_LINK_FREQ_180MHZ,
+ };
+ 
+@@ -478,6 +525,12 @@
+ 			.regs = mipi_data_rate_720mbps,
+ 		}
+ 	},
++	[OV2740_LINK_FREQ_288MHZ_INDEX] = {
++		.reg_list = {
++			.num_of_regs = ARRAY_SIZE(mipi_data_rate_576mbps),
++			.regs = mipi_data_rate_576mbps,
++		}
++	},
+ 	[OV2740_LINK_FREQ_180MHZ_INDEX] = {
+ 		.reg_list = {
+ 			.num_of_regs = ARRAY_SIZE(mipi_data_rate_360mbps),
+@@ -499,6 +552,28 @@
+ 			.regs = mode_1932x1092_regs_360mhz,
+ 		},
+ 		.link_freq_index = OV2740_LINK_FREQ_360MHZ_INDEX,
++		.code = MEDIA_BUS_FMT_SGRBG10_1X10,
++	},
++};
++
++static const struct ov2740_mode supported_modes_288mhz[] = {
++	{
++		.width = 1932,
++		.height = 1092,
++		.hts = 2160,
++		.vts_min = 1776,
++		.vts_def = 1776,
++		.vts_max = 32767,
++		.init_reg_list = {
++			.num_of_regs = ARRAY_SIZE(mode_1932x1092_regs_360mhz),
++			.regs = mode_1932x1092_regs_360mhz,
++		},
++		.reg_list = {
++			.num_of_regs = ARRAY_SIZE(mode_1932x1092_regs_288mhz),
++			.regs = mode_1932x1092_regs_288mhz,
++		},
++		.link_freq_index = OV2740_LINK_FREQ_288MHZ_INDEX,
++		.code = MEDIA_BUS_FMT_SBGGR10_1X10,
+ 	},
+ };
+ 
+@@ -515,6 +590,7 @@
+ 			.regs = mode_1932x1092_regs_180mhz,
+ 		},
+ 		.link_freq_index = OV2740_LINK_FREQ_180MHZ_INDEX,
++		.code = MEDIA_BUS_FMT_SGRBG10_1X10,
+ 	},
+ };
+ 
+@@ -531,6 +607,9 @@
+ 	struct v4l2_ctrl *vblank;
+ 	struct v4l2_ctrl *hblank;
+ 	struct v4l2_ctrl *exposure;
++	struct v4l2_ctrl *digital_gain;
++	struct v4l2_ctrl *red_balance;
++	struct v4l2_ctrl *blue_balance;
+ 
+ 	/* GPIOs, clocks, regulators */
+ 	struct gpio_desc *reset_gpio;
+@@ -660,35 +739,46 @@
+ 	return 0;
+ }
+ 
+-static int ov2740_update_digital_gain(struct ov2740 *ov2740, u32 d_gain)
++static int ov2740_update_mwb_gains(struct ov2740 *ov2740)
+ {
+-	int ret;
++	u32 green_gain = ov2740->digital_gain->val;
++	u32 red_gain, blue_gain;
++	int end_ret, launch_ret, ret;
++
++	/* Balance controls use 1024 as unity relative to the digital gain. */
++	red_gain = min_t(u64,
++			 DIV_ROUND_CLOSEST_ULL((u64)green_gain *
++					       ov2740->red_balance->val,
++					       OV2740_DGTL_GAIN_DEFAULT),
++			 OV2740_DGTL_GAIN_MAX);
++	blue_gain = min_t(u64,
++			  DIV_ROUND_CLOSEST_ULL((u64)green_gain *
++						ov2740->blue_balance->val,
++						OV2740_DGTL_GAIN_DEFAULT),
++			  OV2740_DGTL_GAIN_MAX);
+ 
+ 	ret = ov2740_write_reg(ov2740, OV2740_REG_GROUP_ACCESS, 1,
+ 			       OV2740_GROUP_HOLD_START);
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = ov2740_write_reg(ov2740, OV2740_REG_MWB_R_GAIN, 2, d_gain);
++	ret = ov2740_write_reg(ov2740, OV2740_REG_MWB_R_GAIN, 2, red_gain);
+ 	if (ret)
+-		return ret;
++		goto release_group;
+ 
+-	ret = ov2740_write_reg(ov2740, OV2740_REG_MWB_G_GAIN, 2, d_gain);
++	ret = ov2740_write_reg(ov2740, OV2740_REG_MWB_G_GAIN, 2, green_gain);
+ 	if (ret)
+-		return ret;
++		goto release_group;
+ 
+-	ret = ov2740_write_reg(ov2740, OV2740_REG_MWB_B_GAIN, 2, d_gain);
+-	if (ret)
+-		return ret;
++	ret = ov2740_write_reg(ov2740, OV2740_REG_MWB_B_GAIN, 2, blue_gain);
+ 
+-	ret = ov2740_write_reg(ov2740, OV2740_REG_GROUP_ACCESS, 1,
+-			       OV2740_GROUP_HOLD_END);
+-	if (ret)
+-		return ret;
++release_group:
++	end_ret = ov2740_write_reg(ov2740, OV2740_REG_GROUP_ACCESS, 1,
++				   OV2740_GROUP_HOLD_END);
++	launch_ret = ov2740_write_reg(ov2740, OV2740_REG_GROUP_ACCESS, 1,
++				      OV2740_GROUP_HOLD_LAUNCH);
+ 
+-	ret = ov2740_write_reg(ov2740, OV2740_REG_GROUP_ACCESS, 1,
+-			       OV2740_GROUP_HOLD_LAUNCH);
+-	return ret;
++	return ret ?: end_ret ?: launch_ret;
+ }
+ 
+ static int ov2740_test_pattern(struct ov2740 *ov2740, u32 pattern)
+@@ -729,7 +819,9 @@
+ 		break;
+ 
+ 	case V4L2_CID_DIGITAL_GAIN:
+-		ret = ov2740_update_digital_gain(ov2740, ctrl->val);
++	case V4L2_CID_RED_BALANCE:
++	case V4L2_CID_BLUE_BALANCE:
++		ret = ov2740_update_mwb_gains(ov2740);
+ 		break;
+ 
+ 	case V4L2_CID_EXPOSURE:
+@@ -770,7 +862,7 @@
+ 	int ret;
+ 
+ 	ctrl_hdlr = &ov2740->ctrl_handler;
+-	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 10);
++	ret = v4l2_ctrl_handler_init(ctrl_hdlr, 12);
+ 	if (ret)
+ 		return ret;
+ 
+@@ -805,9 +897,22 @@
+ 	v4l2_ctrl_new_std(ctrl_hdlr, &ov2740_ctrl_ops, V4L2_CID_ANALOGUE_GAIN,
+ 			  OV2740_ANAL_GAIN_MIN, OV2740_ANAL_GAIN_MAX,
+ 			  OV2740_ANAL_GAIN_STEP, OV2740_ANAL_GAIN_MIN);
+-	v4l2_ctrl_new_std(ctrl_hdlr, &ov2740_ctrl_ops, V4L2_CID_DIGITAL_GAIN,
+-			  OV2740_DGTL_GAIN_MIN, OV2740_DGTL_GAIN_MAX,
+-			  OV2740_DGTL_GAIN_STEP, OV2740_DGTL_GAIN_DEFAULT);
++	ov2740->digital_gain =
++		v4l2_ctrl_new_std(ctrl_hdlr, &ov2740_ctrl_ops,
++				  V4L2_CID_DIGITAL_GAIN,
++				  OV2740_DGTL_GAIN_MIN, OV2740_DGTL_GAIN_MAX,
++				  OV2740_DGTL_GAIN_STEP,
++				  OV2740_DGTL_GAIN_DEFAULT);
++	ov2740->red_balance =
++		v4l2_ctrl_new_std(ctrl_hdlr, &ov2740_ctrl_ops,
++				  V4L2_CID_RED_BALANCE,
++				  1, OV2740_DGTL_GAIN_MAX, 1,
++				  OV2740_DGTL_GAIN_DEFAULT);
++	ov2740->blue_balance =
++		v4l2_ctrl_new_std(ctrl_hdlr, &ov2740_ctrl_ops,
++				  V4L2_CID_BLUE_BALANCE,
++				  1, OV2740_DGTL_GAIN_MAX, 1,
++				  OV2740_DGTL_GAIN_DEFAULT);
+ 	exposure_max = ov2740->cur_mode->vts_def - OV2740_EXPOSURE_MAX_MARGIN;
+ 	ov2740->exposure = v4l2_ctrl_new_std(ctrl_hdlr, &ov2740_ctrl_ops,
+ 					     V4L2_CID_EXPOSURE,
+@@ -842,7 +947,7 @@
+ {
+ 	fmt->width = mode->width;
+ 	fmt->height = mode->height;
+-	fmt->code = MEDIA_BUS_FMT_SGRBG10_1X10;
++	fmt->code = mode->code;
+ 	fmt->field = V4L2_FIELD_NONE;
+ }
+ 
+@@ -967,6 +1072,14 @@
+ 	}
+ 
+ 	reg_list = &ov2740->cur_mode->reg_list;
++	if (ov2740->cur_mode->init_reg_list.num_of_regs) {
++		ret = ov2740_write_reg_list(ov2740, &ov2740->cur_mode->init_reg_list);
++		if (ret) {
++			dev_err(ov2740->dev, "failed to set common mode registers\n");
++			return ret;
++		}
++	}
++
+ 	ret = ov2740_write_reg_list(ov2740, reg_list);
+ 	if (ret) {
+ 		dev_err(ov2740->dev, "failed to set mode\n");
+@@ -1063,10 +1176,12 @@
+ 				 struct v4l2_subdev_state *sd_state,
+ 				 struct v4l2_subdev_mbus_code_enum *code)
+ {
++	struct ov2740 *ov2740 = to_ov2740(sd);
++
+ 	if (code->index > 0)
+ 		return -EINVAL;
+ 
+-	code->code = MEDIA_BUS_FMT_SGRBG10_1X10;
++	code->code = ov2740->supported_modes[0].code;
+ 
+ 	return 0;
+ }
+@@ -1081,7 +1196,7 @@
+ 	if (fse->index >= ov2740->supported_modes_count)
+ 		return -EINVAL;
+ 
+-	if (fse->code != MEDIA_BUS_FMT_SGRBG10_1X10)
++	if (fse->code != supported_modes[0].code)
+ 		return -EINVAL;
+ 
+ 	fse->min_width = supported_modes[fse->index].width;
+@@ -1179,6 +1294,11 @@
+ 			ov2740->supported_modes_count =
+ 				ARRAY_SIZE(supported_modes_360mhz);
+ 			break;
++		case OV2740_LINK_FREQ_288MHZ_INDEX:
++			ov2740->supported_modes = supported_modes_288mhz;
++			ov2740->supported_modes_count =
++				ARRAY_SIZE(supported_modes_288mhz);
++			break;
+ 		case OV2740_LINK_FREQ_180MHZ_INDEX:
+ 			ov2740->supported_modes = supported_modes_180mhz;
+ 			ov2740->supported_modes_count =
+@@ -1463,6 +1583,8 @@
+ 
+ static const struct acpi_device_id ov2740_acpi_ids[] = {
+ 	{"INT3474"},
++	{"OVTI2740"},
++	{"INT33FB"},	/* Lenovo Yoga Book YB1-X90F, OV2740 behind an OV2722 _HID */
+ 	{}
+ };
+ 
+--- a/drivers/media/i2c/ov8858.c
++++ b/drivers/media/i2c/ov8858.c
+@@ -19,6 +19,7 @@
+ #include <linux/property.h>
+ #include <linux/regulator/consumer.h>
+ #include <linux/slab.h>
++#include <linux/unaligned.h>
+ 
+ #include <media/media-entity.h>
+ #include <media/v4l2-async.h>
+@@ -30,7 +31,8 @@
+ #include <media/v4l2-subdev.h>
+ 
+ #define OV8858_LINK_FREQ		360000000U
+-#define OV8858_XVCLK_FREQ		24000000
++#define OV8858_XVCLK_FREQ_19_2MHZ	19200000
++#define OV8858_XVCLK_FREQ_24MHZ		24000000
+ 
+ #define OV8858_REG_SIZE_SHIFT		16
+ #define OV8858_REG_ADDR_MASK		0xffff
+@@ -60,15 +62,23 @@
+ #define OV8858_LONG_GAIN_STEP		1
+ #define OV8858_LONG_GAIN_DEFAULT	0x80
+ 
++#define OV8858_REG_MWB_RED_GAIN		OV8858_REG_16BIT(0x5032)
++#define OV8858_REG_MWB_GREEN_GAIN	OV8858_REG_16BIT(0x5034)
++#define OV8858_REG_MWB_BLUE_GAIN	OV8858_REG_16BIT(0x5036)
++#define OV8858_MWB_GAIN_MIN		0x400
++#define OV8858_MWB_GAIN_MAX		0xfff
++#define OV8858_MWB_GAIN_DEFAULT		0x400
++
+ #define OV8858_REG_LONG_DIGIGAIN	OV8858_REG_16BIT(0x350a)
+ #define OV8858_LONG_DIGIGAIN_H_MASK	0x3fc0
+ #define OV8858_LONG_DIGIGAIN_L_MASK	0x3f
+ #define OV8858_LONG_DIGIGAIN_H_SHIFT	2
+ #define OV8858_LONG_DIGIGAIN_MIN	0x0
+ #define OV8858_LONG_DIGIGAIN_MAX	0x3fff
+-#define OV8858_LONG_DIGIGAIN_STEP	1
+ #define OV8858_LONG_DIGIGAIN_DEFAULT	0x200
+ 
++#define OV8858_DIGITAL_GAIN_STEP	1
++
+ #define OV8858_REG_VTS			OV8858_REG_16BIT(0x380e)
+ #define OV8858_VTS_MAX			0x7fff
+ 
+@@ -105,6 +115,8 @@
+ 
+ struct ov8858 {
+ 	struct clk		*xvclk;
++	unsigned long		xvclk_rate;
++	s64			link_freq;
+ 	struct gpio_desc	*reset_gpio;
+ 	struct gpio_desc	*pwdn_gpio;
+ 	struct regulator_bulk_data supplies[ARRAY_SIZE(ov8858_supply_names)];
+@@ -122,6 +134,41 @@
+ 	unsigned int		num_lanes;
+ };
+ 
++/*
++ * Cherry Trail MRD production settings for a 19.2 MHz input and 360 MHz
++ * CSI-2 link. Apply these after the otherwise reusable 24 MHz mode table.
++ *
++ * Besides the corrected sensor/MIPI PLL divisors, keep the final common
++ * black-level settings here. The per-mode tables retain their resolution
++ * dependent black-column anchors and window sizes.
++ */
++static const struct regval ov8858_cht_mrd_19_2mhz[] = {
++	{0x0300, 0x00},
++	{0x0302, 0x27},
++	{0x0303, 0x00},
++	{0x0304, 0x03},
++	{0x030b, 0x00},
++	{0x030d, 0x27},
++	{0x030e, 0x00},
++	{0x030f, 0x04},
++	{0x0312, 0x01},
++	{0x031e, 0x0c},
++	{0x3f08, 0x08},
++	{0x400a, 0x01},
++	{0x400d, 0x10},
++	{0x4011, 0x20},
++	{0x403e, 0x08},
++	{0x4040, 0x07},
++	{0x4041, 0xc6},
++	{0x4202, 0x00},
++	{0x4500, 0x58},
++	{0x470b, 0x28},
++	{0x4837, 0x15},
++	{0x58f4, 0x32},
++	{0x58f8, 0x3d},
++	{REG_NULL, 0x00},
++};
++
+ static inline struct ov8858 *sd_to_ov8858(struct v4l2_subdev *sd)
+ {
+ 	return container_of(sd, struct ov8858, subdev);
+@@ -1223,10 +1270,6 @@
+ 	},
+ };
+ 
+-static const s64 link_freq_menu_items[] = {
+-	OV8858_LINK_FREQ
+-};
+-
+ static const char * const ov8858_test_pattern_menu[] = {
+ 	"Disabled",
+ 	"Vertical Color Bar Type 1",
+@@ -1346,6 +1389,15 @@
+ 	if (ret)
+ 		return ret;
+ 
++	/* The mode tables contain PLL settings for a 24 MHz input clock. */
++	if (ov8858->xvclk_rate == OV8858_XVCLK_FREQ_19_2MHZ &&
++	    ov8858->num_lanes == 4) {
++		ret = ov8858_write_array(ov8858,
++					 ov8858_cht_mrd_19_2mhz);
++		if (ret)
++			return ret;
++	}
++
+ 	/* 200 usec max to let PLL stabilize. */
+ 	fsleep(200);
+ 
+@@ -1525,6 +1577,31 @@
+ 	return ov8858_write(ov8858, OV8858_REG_TEST_PATTERN, val, NULL);
+ }
+ 
++static int ov8858_set_digital_gain(struct ov8858 *ov8858, u32 gain)
++{
++	u16 long_gain;
++	int ret;
++
++	if (ov8858->xvclk_rate != OV8858_XVCLK_FREQ_19_2MHZ) {
++		long_gain = (gain & OV8858_LONG_DIGIGAIN_L_MASK) |
++			    ((gain & OV8858_LONG_DIGIGAIN_H_MASK) <<
++			     OV8858_LONG_DIGIGAIN_H_SHIFT);
++
++		return ov8858_write(ov8858, OV8858_REG_LONG_DIGIGAIN,
++				    long_gain, NULL);
++	}
++
++	ret = ov8858_write(ov8858, OV8858_REG_MWB_RED_GAIN, gain, NULL);
++	if (ret)
++		return ret;
++
++	ret = ov8858_write(ov8858, OV8858_REG_MWB_GREEN_GAIN, gain, NULL);
++	if (ret)
++		return ret;
++
++	return ov8858_write(ov8858, OV8858_REG_MWB_BLUE_GAIN, gain, NULL);
++}
++
+ static int ov8858_set_ctrl(struct v4l2_ctrl *ctrl)
+ {
+ 	struct ov8858 *ov8858 = container_of(ctrl->handler,
+@@ -1533,7 +1610,6 @@
+ 	struct i2c_client *client = v4l2_get_subdevdata(&ov8858->subdev);
+ 	struct v4l2_mbus_framefmt *format;
+ 	struct v4l2_subdev_state *state;
+-	u16 digi_gain;
+ 	s64 max_exp;
+ 	int ret;
+ 
+@@ -1572,17 +1648,7 @@
+ 				   ctrl->val, NULL);
+ 		break;
+ 	case V4L2_CID_DIGITAL_GAIN:
+-		/*
+-		 * Digital gain is assembled as:
+-		 * 0x350a[7:0] = dgain[13:6]
+-		 * 0x350b[5:0] = dgain[5:0]
+-		 * Reassemble the control value to write it in one go.
+-		 */
+-		digi_gain = (ctrl->val & OV8858_LONG_DIGIGAIN_L_MASK)
+-			  | ((ctrl->val & OV8858_LONG_DIGIGAIN_H_MASK) <<
+-			      OV8858_LONG_DIGIGAIN_H_SHIFT);
+-		ret = ov8858_write(ov8858, OV8858_REG_LONG_DIGIGAIN,
+-				   digi_gain, NULL);
++		ret = ov8858_set_digital_gain(ov8858, ctrl->val);
+ 		break;
+ 	case V4L2_CID_VBLANK:
+ 		ret = ov8858_write(ov8858, OV8858_REG_VTS,
+@@ -1618,9 +1684,6 @@
+ 	unsigned long delay_us;
+ 	int ret;
+ 
+-	if (clk_get_rate(ov8858->xvclk) != OV8858_XVCLK_FREQ)
+-		dev_warn(dev, "xvclk mismatched, modes are based on 24MHz\n");
+-
+ 	ret = clk_prepare_enable(ov8858->xvclk);
+ 	if (ret < 0) {
+ 		dev_err(dev, "Failed to enable xvclk\n");
+@@ -1639,10 +1702,11 @@
+ 	 * transaction, but a double sleep between the release of gpios
+ 	 * helps with sporadic failures observed at probe time.
+ 	 */
+-	delay_us = DIV_ROUND_UP(8192, OV8858_XVCLK_FREQ / 1000 / 1000);
++	delay_us = DIV_ROUND_UP(8192, ov8858->xvclk_rate / 1000 / 1000);
+ 
+ 	gpiod_set_value_cansleep(ov8858->reset_gpio, 0);
+-	fsleep(delay_us);
++	/* The YB1-X90F needs 1 ms here, or the first write is not acknowledged */
++	fsleep(max(delay_us, 1000UL));
+ 	gpiod_set_value_cansleep(ov8858->pwdn_gpio, 0);
+ 	fsleep(delay_us);
+ 
+@@ -1699,6 +1763,9 @@
+ 	struct v4l2_ctrl_handler *handler = &ov8858->ctrl_handler;
+ 	const struct ov8858_mode *mode = &ov8858_modes[0];
+ 	struct v4l2_fwnode_device_properties props;
++	u32 digital_gain_default = OV8858_LONG_DIGIGAIN_DEFAULT;
++	u32 digital_gain_max = OV8858_LONG_DIGIGAIN_MAX;
++	u32 digital_gain_min = OV8858_LONG_DIGIGAIN_MIN;
+ 	s64 exposure_max, vblank_def;
+ 	unsigned int pixel_rate;
+ 	struct v4l2_ctrl *ctrl;
+@@ -1710,12 +1777,12 @@
+ 		return ret;
+ 
+ 	ctrl = v4l2_ctrl_new_int_menu(handler, NULL, V4L2_CID_LINK_FREQ,
+-				      0, 0, link_freq_menu_items);
++				      0, 0, &ov8858->link_freq);
+ 	if (ctrl)
+ 		ctrl->flags |= V4L2_CTRL_FLAG_READ_ONLY;
+ 
+ 	/* pixel rate = link frequency * 2 * lanes / bpp */
+-	pixel_rate = OV8858_LINK_FREQ * 2 * ov8858->num_lanes / 10;
++	pixel_rate = (u32)ov8858->link_freq / 10 * 2 * ov8858->num_lanes;
+ 	v4l2_ctrl_new_std(handler, NULL, V4L2_CID_PIXEL_RATE,
+ 			  0, pixel_rate, 1, pixel_rate);
+ 
+@@ -1742,10 +1809,16 @@
+ 			  OV8858_LONG_GAIN_MIN, OV8858_LONG_GAIN_MAX,
+ 			  OV8858_LONG_GAIN_STEP, OV8858_LONG_GAIN_DEFAULT);
+ 
++	if (ov8858->xvclk_rate == OV8858_XVCLK_FREQ_19_2MHZ) {
++		digital_gain_min = OV8858_MWB_GAIN_MIN;
++		digital_gain_max = OV8858_MWB_GAIN_MAX;
++		digital_gain_default = OV8858_MWB_GAIN_DEFAULT;
++	}
++
+ 	v4l2_ctrl_new_std(handler, &ov8858_ctrl_ops, V4L2_CID_DIGITAL_GAIN,
+-			  OV8858_LONG_DIGIGAIN_MIN, OV8858_LONG_DIGIGAIN_MAX,
+-			  OV8858_LONG_DIGIGAIN_STEP,
+-			  OV8858_LONG_DIGIGAIN_DEFAULT);
++			  digital_gain_min, digital_gain_max,
++			  OV8858_DIGITAL_GAIN_STEP,
++			  digital_gain_default);
+ 
+ 	v4l2_ctrl_new_std_menu_items(handler, &ov8858_ctrl_ops,
+ 				     V4L2_CID_TEST_PATTERN,
+@@ -1864,6 +1937,11 @@
+ 		return -EINVAL;
+ 	}
+ 
++	ov8858->link_freq = OV8858_LINK_FREQ;
++	if (ov8858->num_lanes == 2 &&
++	    ov8858->xvclk_rate == OV8858_XVCLK_FREQ_19_2MHZ)
++		ov8858->link_freq = OV8858_LINK_FREQ / 5 * 4;
++
+ 	return 0;
+ }
+ 
+@@ -1883,6 +1961,13 @@
+ 		return dev_err_probe(dev, PTR_ERR(ov8858->xvclk),
+ 				     "Failed to get xvclk\n");
+ 
++	ov8858->xvclk_rate = clk_get_rate(ov8858->xvclk);
++	if (ov8858->xvclk_rate != OV8858_XVCLK_FREQ_19_2MHZ &&
++	    ov8858->xvclk_rate != OV8858_XVCLK_FREQ_24MHZ)
++		return dev_err_probe(dev, -EINVAL,
++				     "Unsupported xvclk rate %lu Hz\n",
++				     ov8858->xvclk_rate);
++
+ 	ov8858->reset_gpio = devm_gpiod_get_optional(dev, "reset",
+ 						     GPIOD_OUT_HIGH);
+ 	if (IS_ERR(ov8858->reset_gpio))
+@@ -1983,18 +2068,19 @@
+ };
+ MODULE_DEVICE_TABLE(of, ov8858_of_match);
+ 
+-static const struct acpi_device_id ov8858_acpi_ids[] __maybe_unused = {
+-	{ .id = "INT3477" },
+-	{ /* sentinel */ }
++static const struct acpi_device_id ov8858_acpi_match[] = {
++	{ "INT3477" },
++	{ "INT33BE" },	/* Lenovo Yoga Book YB1-X90F; the _HID is shared with OV5693 */
++	{ /* sentinel */ },
+ };
+-MODULE_DEVICE_TABLE(acpi, ov8858_acpi_ids);
++MODULE_DEVICE_TABLE(acpi, ov8858_acpi_match);
+ 
+ static struct i2c_driver ov8858_i2c_driver = {
+ 	.driver = {
+ 		.name = "ov8858",
+ 		.pm = &ov8858_pm_ops,
++		.acpi_match_table = ACPI_PTR(ov8858_acpi_match),
+ 		.of_match_table = ov8858_of_match,
+-		.acpi_match_table = ACPI_PTR(ov8858_acpi_ids),
+ 	},
+ 	.probe		= ov8858_probe,
+ 	.remove		= ov8858_remove,
+--- a/drivers/media/i2c/wv517s.c
++++ b/drivers/media/i2c/wv517s.c
+@@ -0,0 +1,250 @@
++// SPDX-License-Identifier: GPL-2.0-only
++
++/*
++ * WV517S voice-coil motor driver
++ *
++ * Copyright (c) 2014 Intel Corporation.
++ * Copyright (C) 2026 Maurizio Casciano <mauriziocasciano7@gmail.com>
++ */
++
++#include <linux/container_of.h>
++#include <linux/delay.h>
++#include <linux/device.h>
++#include <linux/gpio/consumer.h>
++#include <linux/i2c.h>
++#include <linux/module.h>
++#include <linux/pm_runtime.h>
++#include <linux/regmap.h>
++#include <linux/types.h>
++
++#include <media/v4l2-ctrls.h>
++#include <media/v4l2-device.h>
++
++#define WV517S_MAX_FOCUS_POSITION	1023
++#define WV517S_DEFAULT_FOCUS_POSITION	300
++
++#define WV517S_REG_FOCUS		0x41
++#define WV517S_REG_DRIVE_MODE		0x43
++#define WV517S_DRIVE_MODE_12_6_MS	0x0211
++
++struct wv517s_device {
++	struct v4l2_ctrl_handler ctrl_handler;
++	struct v4l2_subdev sd;
++	struct regmap *regmap;
++	struct gpio_desc *enable_gpio;
++	struct v4l2_ctrl *focus;
++	bool resuming;
++};
++
++static inline struct wv517s_device *to_wv517s(struct v4l2_subdev *sd)
++{
++	return container_of(sd, struct wv517s_device, sd);
++}
++
++static const struct regmap_config wv517s_regmap_config = {
++	.reg_bits = 8,
++	.val_bits = 16,
++	.max_register = WV517S_REG_DRIVE_MODE,
++	.val_format_endian = REGMAP_ENDIAN_BIG,
++};
++
++static int wv517s_set_ctrl(struct v4l2_ctrl *ctrl)
++{
++	struct wv517s_device *wv517s =
++		container_of(ctrl->handler, struct wv517s_device, ctrl_handler);
++	struct device *dev = wv517s->sd.dev;
++	int pm_ret;
++	int ret;
++
++	if (ctrl->id != V4L2_CID_FOCUS_ABSOLUTE)
++		return -EINVAL;
++
++	/* Runtime resume restores controls while the PM state is RPM_RESUMING. */
++	pm_ret = pm_runtime_get_if_active(dev);
++	if (!pm_ret && !wv517s->resuming)
++		return 0;
++	if (pm_ret < 0)
++		return pm_ret;
++
++	ret = regmap_write(wv517s->regmap, WV517S_REG_FOCUS, ctrl->val);
++
++	if (pm_ret > 0)
++		pm_runtime_put(dev);
++
++	return ret;
++}
++
++static const struct v4l2_ctrl_ops wv517s_ctrl_ops = {
++	.s_ctrl = wv517s_set_ctrl,
++};
++
++static int wv517s_open(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
++{
++	return pm_runtime_resume_and_get(sd->dev);
++}
++
++static int wv517s_close(struct v4l2_subdev *sd, struct v4l2_subdev_fh *fh)
++{
++	pm_runtime_put(sd->dev);
++
++	return 0;
++}
++
++static const struct v4l2_subdev_internal_ops wv517s_internal_ops = {
++	.open = wv517s_open,
++	.close = wv517s_close,
++};
++
++static const struct v4l2_subdev_ops wv517s_subdev_ops = { };
++
++static int wv517s_resume(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct wv517s_device *wv517s = to_wv517s(sd);
++	int ret;
++
++	if (wv517s->enable_gpio) {
++		gpiod_set_value_cansleep(wv517s->enable_gpio, 1);
++		fsleep(1000);
++	}
++
++	/* Restore the vendor-recommended 12.6 ms ringing-control mode. */
++	ret = regmap_write(wv517s->regmap, WV517S_REG_DRIVE_MODE,
++			   WV517S_DRIVE_MODE_12_6_MS);
++	if (ret)
++		goto power_off;
++
++	wv517s->resuming = true;
++	ret = v4l2_ctrl_handler_setup(&wv517s->ctrl_handler);
++	wv517s->resuming = false;
++	if (!ret)
++		return 0;
++
++power_off:
++	gpiod_set_value_cansleep(wv517s->enable_gpio, 0);
++	return ret;
++}
++
++static int wv517s_suspend(struct device *dev)
++{
++	struct v4l2_subdev *sd = dev_get_drvdata(dev);
++	struct wv517s_device *wv517s = to_wv517s(sd);
++	int pos;
++
++	if (!wv517s->enable_gpio)
++		return 0;
++
++	/* Let the lens down gently before removing power, so it does not click. */
++	for (pos = wv517s->focus->cur.val - 30; pos > 0; pos -= 30) {
++		if (regmap_write(wv517s->regmap, WV517S_REG_FOCUS, pos))
++			break;
++		fsleep(10000);
++	}
++	gpiod_set_value_cansleep(wv517s->enable_gpio, 0);
++
++	return 0;
++}
++
++static DEFINE_RUNTIME_DEV_PM_OPS(wv517s_pm_ops, wv517s_suspend, wv517s_resume, NULL);
++
++static int wv517s_probe(struct i2c_client *client)
++{
++	struct device *dev = &client->dev;
++	struct wv517s_device *wv517s;
++	int ret;
++
++	wv517s = devm_kzalloc(dev, sizeof(*wv517s), GFP_KERNEL);
++	if (!wv517s)
++		return -ENOMEM;
++
++	wv517s->regmap = devm_regmap_init_i2c(client, &wv517s_regmap_config);
++	if (IS_ERR(wv517s->regmap))
++		return dev_err_probe(dev, PTR_ERR(wv517s->regmap),
++				     "failed to initialize regmap\n");
++
++	/* On the YB1-X90F a GPIO switches the motor on; other boards have none. */
++	wv517s->enable_gpio = devm_gpiod_get_optional(dev, "enable", GPIOD_OUT_LOW);
++	if (IS_ERR(wv517s->enable_gpio))
++		return dev_err_probe(dev, PTR_ERR(wv517s->enable_gpio),
++				     "failed to get enable GPIO\n");
++
++	v4l2_i2c_subdev_init(&wv517s->sd, client, &wv517s_subdev_ops);
++	wv517s->sd.flags |= V4L2_SUBDEV_FL_HAS_DEVNODE;
++	wv517s->sd.internal_ops = &wv517s_internal_ops;
++	wv517s->sd.entity.function = MEDIA_ENT_F_LENS;
++
++	v4l2_ctrl_handler_init(&wv517s->ctrl_handler, 1);
++	wv517s->focus = v4l2_ctrl_new_std(&wv517s->ctrl_handler, &wv517s_ctrl_ops,
++			  V4L2_CID_FOCUS_ABSOLUTE, 0,
++			  WV517S_MAX_FOCUS_POSITION, 1,
++			  WV517S_DEFAULT_FOCUS_POSITION);
++	if (wv517s->ctrl_handler.error) {
++		ret = wv517s->ctrl_handler.error;
++		goto err_free_ctrl_handler;
++	}
++	wv517s->sd.ctrl_handler = &wv517s->ctrl_handler;
++
++	ret = media_entity_pads_init(&wv517s->sd.entity, 0, NULL);
++	if (ret)
++		goto err_free_ctrl_handler;
++
++	pm_runtime_set_active(dev);
++	pm_runtime_enable(dev);
++
++	/* The cameras wait for this driver, so do not fail if only focus is broken. */
++	ret = wv517s_resume(dev);
++	if (ret) {
++		dev_warn(dev, "lens motor does not answer (%d), no autofocus\n", ret);
++		pm_runtime_disable(dev);
++		pm_runtime_set_suspended(dev);
++		pm_runtime_enable(dev);
++	}
++
++	ret = v4l2_async_register_subdev(&wv517s->sd);
++	if (ret)
++		goto err_disable_pm;
++
++	pm_runtime_idle(dev);
++
++	return 0;
++
++err_disable_pm:
++	pm_runtime_disable(dev);
++	media_entity_cleanup(&wv517s->sd.entity);
++err_free_ctrl_handler:
++	v4l2_ctrl_handler_free(&wv517s->ctrl_handler);
++
++	return ret;
++}
++
++static void wv517s_remove(struct i2c_client *client)
++{
++	struct v4l2_subdev *sd = i2c_get_clientdata(client);
++	struct wv517s_device *wv517s = to_wv517s(sd);
++
++	v4l2_async_unregister_subdev(sd);
++	pm_runtime_disable(&client->dev);
++	v4l2_ctrl_handler_free(&wv517s->ctrl_handler);
++	media_entity_cleanup(&sd->entity);
++}
++
++static const struct i2c_device_id wv517s_id_table[] = {
++	{ .name = "wv517s" },
++	{ }
++};
++MODULE_DEVICE_TABLE(i2c, wv517s_id_table);
++
++static struct i2c_driver wv517s_i2c_driver = {
++	.driver = {
++		.name = "wv517s",
++		.pm = pm_ptr(&wv517s_pm_ops),
++	},
++	.probe = wv517s_probe,
++	.remove = wv517s_remove,
++	.id_table = wv517s_id_table,
++};
++module_i2c_driver(wv517s_i2c_driver);
++
++MODULE_AUTHOR("Maurizio Casciano <mauriziocasciano7@gmail.com>");
++MODULE_DESCRIPTION("WV517S VCM driver");
++MODULE_LICENSE("GPL");
+--- a/drivers/media/pci/intel/ipu-bridge.c
++++ b/drivers/media/pci/intel/ipu-bridge.c
+@@ -76,6 +76,8 @@
+ 	IPU_SENSOR_CONFIG("INT33BE", 1, 419200000),
+ 	/* Onsemi MT9M114 */
+ 	IPU_SENSOR_CONFIG("INT33F0", 1, 384000000),
++	/* Omnivision OV2740 (Lenovo Yoga Book YB1-X90F front camera) */
++	IPU_SENSOR_CONFIG("INT33FB", 1, 360000000),
+ 	/* Omnivision OV2740 */
+ 	IPU_SENSOR_CONFIG("INT3474", 1, 180000000),
+ 	/* Omnivision OV8858 */
+@@ -118,6 +120,8 @@
+ 				   IPU_BR_FL_CSI2_CLK_NONCONTINUOUS,
+ 				   1, 419200000),
+ 	IPU_SENSOR_CONFIG("OVTI5693", 1, 419200000),
++	/* Omnivision OV2740 */
++	IPU_SENSOR_CONFIG("OVTI2740", 1, 360000000),
+ 	/* Omnivision OV8856 */
+ 	IPU_SENSOR_CONFIG("OVTI8856", 3, 180000000, 360000000, 720000000),
+ 	/* Sony IMX471 */
+@@ -636,7 +640,12 @@
+ 		PROPERTY_ENTRY_REF_ARRAY(names->remote_endpoint,
+ 					 sensor->local_ref);
+ 
+-	if (cfg->nr_link_freqs > 0)
++	if (sensor->nr_link_freqs > 0)
++		sensor->ep_properties[IPU_BRIDGE_NEXT_PROPERTY(i, EP_LINK_FREQUENCIES)] =
++			PROPERTY_ENTRY_U64_ARRAY_LEN(names->link_frequencies,
++						     sensor->link_freqs,
++						     sensor->nr_link_freqs);
++	else if (cfg->nr_link_freqs > 0)
+ 		sensor->ep_properties[IPU_BRIDGE_NEXT_PROPERTY(i, EP_LINK_FREQUENCIES)] =
+ 			PROPERTY_ENTRY_U64_ARRAY_LEN(names->link_frequencies,
+ 						     cfg->link_freqs,
+@@ -805,6 +814,17 @@
+ 	 */
+ 	vcm_client = i2c_acpi_new_device_by_fwnode(acpi_fwnode_handle(adev),
+ 						   1, &data->board_info);
++	if (vcm_client == ERR_PTR(-EADDRNOTAVAIL) &&
++	    !strcmp(data->board_info.type, "wv517s") &&
++	    i2c_verify_client(data->sensor)) {
++		/*
++		 * The YB1-X90F's tables only list the lens motor when the
++		 * firmware is set to start Windows. It is on the sensor's bus.
++		 */
++		data->board_info.addr = 0x0c;
++		vcm_client = i2c_new_client_device(to_i2c_client(data->sensor)->adapter,
++						   &data->board_info);
++	}
+ 	if (IS_ERR(vcm_client)) {
+ 		dev_err(data->sensor, "Error instantiating VCM client: %pe\n",
+ 			vcm_client);
+--- a/include/media/ipu-bridge.h
++++ b/include/media/ipu-bridge.h
+@@ -172,6 +172,8 @@
+ 
+ 	u8 link;
+ 	u8 lanes;
++	u8 nr_link_freqs;
++	u64 link_freqs[MAX_NUM_LINK_FREQS];
+ 	u32 mclkspeed;
+ 	u32 rotation;
+ 	enum v4l2_fwnode_orientation orientation;
+--- a/drivers/staging/media/atomisp/pci/atomisp_cmd.c
++++ b/drivers/staging/media/atomisp/pci/atomisp_cmd.c
+@@ -3571,10 +3571,12 @@
+ 	u32 min_pad_w = ISP2400_MIN_PAD_W;
+ 	u32 min_pad_h = ISP2400_MIN_PAD_H;
+ 	struct v4l2_mbus_framefmt *sink;
++	u32 input_padding_w = input->padding_override ? input->padding_w : pad_w;
++	u32 input_padding_h = input->padding_override ? input->padding_h : pad_h;
+ 
+ 	if (!input->crop_support) {
+-		*padding_w = pad_w;
+-		*padding_h = pad_h;
++		*padding_w = input_padding_w;
++		*padding_h = input_padding_h;
+ 		return;
+ 	}
+ 
+@@ -3587,8 +3589,10 @@
+ 		native_rect.height /= 2;
+ 	}
+ 
+-	*padding_w = min_t(u32, (native_rect.width - width) & ~1, pad_w);
+-	*padding_h = min_t(u32, (native_rect.height - height) & ~1, pad_h);
++	*padding_w = min_t(u32, (native_rect.width - width) & ~1,
++			   input_padding_w);
++	*padding_h = min_t(u32, (native_rect.height - height) & ~1,
++			   input_padding_h);
+ 
+ 	/* The below minimum padding requirements are for BYT / ISP2400 only */
+ 	if (IS_ISP2401)
+@@ -3809,8 +3813,7 @@
+ 	int ret;
+ 
+ 	fmt = atomisp_get_format_bridge(f->pixelformat);
+-	/* Currently, raw formats are broken!!! */
+-	if (!fmt || fmt->sh_fmt == IA_CSS_FRAME_FORMAT_RAW) {
++	if (!fmt) {
+ 		f->pixelformat = V4L2_PIX_FMT_YUV420;
+ 
+ 		fmt = atomisp_get_format_bridge(f->pixelformat);
+@@ -3832,7 +3835,12 @@
+ 	 * resolution + padding. Add padding here and remove it again after
+ 	 * the set_fmt call, like atomisp_set_fmt_to_snr() does.
+ 	 */
+-	atomisp_get_padding(isp, f->width, f->height, &padding_w, &padding_h);
++	if (fmt->sh_fmt == IA_CSS_FRAME_FORMAT_RAW) {
++		padding_w = 0;
++		padding_h = 0;
++	} else {
++		atomisp_get_padding(isp, f->width, f->height, &padding_w, &padding_h);
++	}
+ 	v4l2_fill_mbus_format(&ffmt, f, fmt->mbus_code);
+ 	ffmt.width += padding_w;
+ 	ffmt.height += padding_h;
+@@ -3852,6 +3860,12 @@
+ 		return -EINVAL;
+ 	}
+ 
++	if (fmt->sh_fmt == IA_CSS_FRAME_FORMAT_RAW &&
++	    fmt->mbus_code != snr_fmt->mbus_code) {
++		fmt = snr_fmt;
++		f->pixelformat = fmt->pixelformat;
++	}
++
+ 	f->width = ffmt.width - padding_w;
+ 	f->height = ffmt.height - padding_h;
+ 
+--- a/drivers/staging/media/atomisp/pci/atomisp_csi2.h
++++ b/drivers/staging/media/atomisp/pci/atomisp_csi2.h
+@@ -45,6 +45,8 @@
+ 					struct v4l2_device *vdev);
+ int atomisp_csi2_bridge_init(struct atomisp_device *isp);
+ int atomisp_csi2_bridge_parse_firmware(struct atomisp_device *isp);
++bool atomisp_csi2_get_sensor_padding(struct device *dev, u32 *padding_w,
++				     u32 *padding_h);
+ 
+ void atomisp_csi2_configure(struct atomisp_sub_device *asd);
+ 
+--- a/drivers/staging/media/atomisp/pci/atomisp_csi2_bridge.c
++++ b/drivers/staging/media/atomisp/pci/atomisp_csi2_bridge.c
+@@ -11,8 +11,12 @@
+ 
+ #include <linux/acpi.h>
+ #include <linux/clk.h>
++#include <linux/clk-provider.h>
++#include <linux/clkdev.h>
+ #include <linux/device.h>
+ #include <linux/dmi.h>
++#include <linux/gpio/machine.h>
++#include <linux/i2c.h>
+ #include <linux/platform_data/x86/int3472.h>
+ #include <linux/property.h>
+ 
+@@ -74,6 +78,31 @@
+ 	{}
+ };
+ 
++static struct gmin_cfg_var lenovo_yogabook_x91_vars[] = {
++	/* The vendor driver and sensor modes use two CSI data lanes. */
++	{ "OVTI2740:00", "CsiLanes", "2" },
++	/* The vendor 1932x1092 mode uses a 576 Mbps two-lane link. */
++	{ "OVTI2740:00", "CsiLinkFreq", "288000000" },
++	/* Crop the vendor mode's 1932x1092 transport frame to 1920x1080. */
++	{ "OVTI2740:00", "CsiPaddingWidth", "12" },
++	{ "OVTI2740:00", "CsiPaddingHeight", "12" },
++	{}
++};
++
++/*
++ * Yoga Book YB1-X90F (Android version). Both sensors use two lanes at 288 MHz,
++ * and the front one runs in the same mode as on the YB1-X91.
++ */
++static struct gmin_cfg_var lenovo_yogabook_x90_vars[] = {
++	{ "INT33FB:00", "CsiLanes", "2" },
++	{ "INT33FB:00", "CsiLinkFreq", "288000000" },
++	{ "INT33FB:00", "CsiPaddingWidth", "12" },
++	{ "INT33FB:00", "CsiPaddingHeight", "12" },
++	{ "INT33BE:00", "CsiLanes", "2" },
++	{ "INT33BE:00", "CsiLinkFreq", "288000000" },
++	{}
++};
++
+ static struct gmin_cfg_var xiaomi_mipad2_vars[] = {
+ 	/* _DSM contains the wrong CsiPort for the front facing OV5693 sensor */
+ 	{ "INT33BE:00", "CsiPort", "0" },
+@@ -82,8 +111,37 @@
+ 	{}
+ };
+ 
++static const struct dmi_system_id lenovo_yogabook_x90_ids[] = {
++	{
++		/* Lenovo Yoga Book X90F/L */
++		.matches = {
++			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Intel Corporation"),
++			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "CHERRYVIEW D1 PLATFORM"),
++			DMI_EXACT_MATCH(DMI_PRODUCT_VERSION, "YETI-11"),
++		},
++	},
++	{}
++};
++
+ static const struct dmi_system_id gmin_cfg_dmi_overrides[] = {
+ 	{
++		/* Lenovo Yoga Book X90F/L */
++		.matches = {
++			DMI_EXACT_MATCH(DMI_SYS_VENDOR, "Intel Corporation"),
++			DMI_EXACT_MATCH(DMI_PRODUCT_NAME, "CHERRYVIEW D1 PLATFORM"),
++			DMI_EXACT_MATCH(DMI_PRODUCT_VERSION, "YETI-11"),
++		},
++		.driver_data = lenovo_yogabook_x90_vars,
++	},
++	{
++		/* Lenovo Yoga Book X91F/L */
++		.matches = {
++			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
++			DMI_MATCH(DMI_PRODUCT_NAME, "Lenovo YB1-X91"),
++		},
++		.driver_data = lenovo_yogabook_x91_vars,
++	},
++	{
+ 		/* Lenovo Ideapad Miix 310 */
+ 		.matches = {
+ 			DMI_MATCH(DMI_SYS_VENDOR, "LENOVO"),
+@@ -193,6 +251,49 @@
+ 	return default_val;
+ }
+ 
++bool atomisp_csi2_get_sensor_padding(struct device *dev, u32 *padding_w,
++				     u32 *padding_h)
++{
++	struct acpi_device *adev = ACPI_COMPANION(dev);
++	bool override = false;
++	char *str_val;
++	unsigned int val;
++
++	*padding_w = pad_w;
++	*padding_h = pad_h;
++
++	if (!adev)
++		return false;
++
++	str_val = gmin_cfg_get(adev, "CsiPaddingWidth");
++	if (str_val) {
++		if (!kstrtouint(str_val, 0, &val) && val <= 64 && !(val & 1)) {
++			*padding_w = val;
++			override = true;
++		} else {
++			acpi_handle_warn(adev->handle,
++					 "%s: Invalid CSI padding width %s\n",
++					 dev_name(dev), str_val);
++		}
++		kfree(str_val);
++	}
++
++	str_val = gmin_cfg_get(adev, "CsiPaddingHeight");
++	if (str_val) {
++		if (!kstrtouint(str_val, 0, &val) && val <= 64 && !(val & 1)) {
++			*padding_h = val;
++			override = true;
++		} else {
++			acpi_handle_warn(adev->handle,
++					 "%s: Invalid CSI padding height %s\n",
++					 dev_name(dev), str_val);
++		}
++		kfree(str_val);
++	}
++
++	return override;
++}
++
+ static int atomisp_csi2_get_pmc_clk_nr_from_acpi_pr0(struct acpi_device *adev)
+ {
+ 	/* ACPI_PATH_SEGMENT_LENGTH is guaranteed to be big enough for name + 0 term. */
+@@ -360,14 +461,108 @@
+ 	 * an i2c-client for the VCM, so it is disabled for now.
+ 	 */
+ 	ATOMISP_SENSOR_CONFIG("INT33BE", 2, false),	/* OV5693 */
++	ATOMISP_SENSOR_CONFIG("INT3477", 4, true),	/* OV8858 */
++	ATOMISP_SENSOR_CONFIG("OVTI2740", 2, false),	/* OV2740 */
++	ATOMISP_SENSOR_CONFIG("INT33FB", 2, false),	/* OV2740 (Yoga Book X90) */
+ 	{}
+ };
+ 
++/*
++ * The YB1-X90F's rear camera has no PMC clock in its _PR0, so ACPI never turns
++ * the clock on. Take the clock number from the "CamClk" _DSM value and register
++ * a clkdev lookup, so the sensor driver can enable the clock itself.
++ */
++static int atomisp_csi2_add_pmc_clk_lookup(struct acpi_device *adev, int clock_num)
++{
++	char name[14], sensor_name[32];
++	struct clk *clk;
++	int ret;
++
++	snprintf(sensor_name, sizeof(sensor_name), I2C_DEV_NAME_FORMAT, acpi_dev_name(adev));
++
++	clk = clk_get_sys(sensor_name, NULL);
++	if (!IS_ERR(clk)) {
++		clk_put(clk);
++		return 0;
++	}
++
++	snprintf(name, sizeof(name), "pmc_plt_clk_%d", clock_num);
++	clk = clk_get(NULL, name);
++	if (IS_ERR(clk))
++		return PTR_ERR(clk);
++
++	ret = devm_clk_hw_register_clkdev(&adev->dev, __clk_get_hw(clk), NULL, sensor_name);
++	clk_put(clk);
++	if (!ret)
++		acpi_handle_info(adev->handle, "%s: no PMC clk in _PR0, providing %s to the sensor driver\n",
++				 dev_name(&adev->dev), name);
++	return ret;
++}
++
++/* The lens motor's power switch is missing from the YB1-X90F's ACPI tables. */
++static struct gpiod_lookup_table yogabook_x90_vcm_gpios = {
++	.dev_id = "i2c-INT33BE:00-VCM",
++	.table = {
++		GPIO_LOOKUP("INT33FF:01", 45, "enable", GPIO_ACTIVE_HIGH),
++		{}
++	},
++};
++
++/*
++ * The kernel skips ACPI I2C clients on the YB1-X90F, because the stock tables
++ * describe them wrongly. Create the two camera clients here, but only if the
++ * corrected DSDT is loaded: the stock one has no _PR0 for the rear camera.
++ */
++static int atomisp_csi2_yogabook_x90_clients(struct device *dev)
++{
++	static const char * const hids[] = { "INT33BE", "INT33FB" };	/* rear first: its _PR0 is the check */
++	static struct i2c_client *clients[ARRAY_SIZE(hids)];
++	struct i2c_board_info info;
++	struct i2c_client *client;
++	struct acpi_device *adev;
++	unsigned int i;
++
++	if (!dmi_check_system(lenovo_yogabook_x90_ids))
++		return 0;
++
++	for (i = 0; i < ARRAY_SIZE(hids); i++) {
++		if (clients[i])
++			continue;
++
++		adev = acpi_dev_get_first_match_dev(hids[i], NULL, -1);
++		if (!adev)
++			continue;
++
++		if (!acpi_has_method(adev->handle, "_PR0")) {
++			dev_warn(dev, "corrected DSDT not loaded, cameras stay off\n");
++			acpi_dev_put(adev);
++			return 0;
++		}
++
++		memset(&info, 0, sizeof(info));
++		strscpy(info.type, dev_name(&adev->dev), sizeof(info.type));
++		info.fwnode = acpi_fwnode_handle(adev);
++		adev->power.flags.ignore_parent = true;
++		client = i2c_acpi_new_device_by_fwnode(info.fwnode, 0, &info);
++		if (IS_ERR(client)) {
++			acpi_dev_put(adev);
++			return dev_err_probe(dev, PTR_ERR(client), "creating camera %s\n", hids[i]);
++		}
++		acpi_device_set_enumerated(adev);
++		clients[i] = client;	/* kept for good, like the bridge's nodes */
++		dev_info(dev, "created camera %s at %s\n", hids[i], dev_name(&client->dev));
++	}
++
++	return 0;
++}
++
+ static int atomisp_csi2_parse_sensor_fwnode(struct acpi_device *adev,
+ 					    struct ipu_sensor *sensor)
+ {
+ 	const struct acpi_device_id *id;
+-	int ret, clock_num;
++	char *link_freq_str;
++	unsigned long long link_freq;
++	int ret, clock_num, cam_clk = -1;
+ 	bool vcm = false;
+ 	int lanes = 1;
+ 
+@@ -392,6 +587,17 @@
+ 	if (ret)
+ 		return ret;
+ 
++	if (clock_num < 0 && dmi_check_system(lenovo_yogabook_x90_ids)) {
++		cam_clk = gmin_cfg_get_int(adev, "CamClk", -1);
++		if (cam_clk >= 0 && cam_clk <= 4) {
++			ret = atomisp_csi2_set_pmc_clk_freq(adev, cam_clk);
++			if (!ret)
++				ret = atomisp_csi2_add_pmc_clk_lookup(adev, cam_clk);
++			if (ret)
++				return ret;
++		}
++	}
++
+ 	sensor->link = atomisp_csi2_get_port(adev, clock_num);
+ 	if (sensor->link >= ATOMISP_CAMERA_NR_PORTS) {
+ 		acpi_handle_err(adev->handle, "%s: Invalid port: %u\n",
+@@ -406,6 +612,21 @@
+ 		return -EINVAL;
+ 	}
+ 
++	link_freq_str = gmin_cfg_get(adev, "CsiLinkFreq");
++	if (link_freq_str) {
++		ret = kstrtoull(link_freq_str, 0, &link_freq);
++		kfree(link_freq_str);
++		if (ret || !link_freq) {
++			acpi_handle_err(adev->handle,
++					"%s: Invalid CSI link frequency\n",
++					dev_name(&adev->dev));
++			return ret ?: -EINVAL;
++		}
++
++		sensor->link_freqs[0] = link_freq;
++		sensor->nr_link_freqs = 1;
++	}
++
+ 	ret = atomisp_csi2_add_gpio_mappings(adev);
+ 	if (ret)
+ 		return ret;
+@@ -415,8 +636,14 @@
+ 	sensor->orientation = (sensor->link == 1) ?
+ 		V4L2_FWNODE_ORIENTATION_BACK : V4L2_FWNODE_ORIENTATION_FRONT;
+ 
+-	if (vcm)
++	if (acpi_dev_hid_uid_match(adev, "INT33BE", NULL) &&
++	    dmi_check_system(lenovo_yogabook_x90_ids)) {
++		/* The _DSM says AD5823, but the module has a WV517S */
++		gpiod_add_lookup_table(&yogabook_x90_vcm_gpios);
++		sensor->vcm_type = "wv517s";
++	} else if (vcm) {
+ 		sensor->vcm_type = atomisp_csi2_get_vcm_type(adev);
++	}
+ 
+ 	return 0;
+ }
+@@ -433,10 +660,14 @@
+ 	 * 2. If a secondary fwnode is already set exit early.
+ 	 */
+ 	fwnode = dev_fwnode(dev);
+-	if (fwnode && fwnode->secondary)
+-		return 0;
++	if (!fwnode || !fwnode->secondary) {
++		int ret = ipu_bridge_init(dev, atomisp_csi2_parse_sensor_fwnode);
++
++		if (ret)
++			return ret;
++	}
+ 
+-	return ipu_bridge_init(dev, atomisp_csi2_parse_sensor_fwnode);
++	return atomisp_csi2_yogabook_x90_clients(dev);
+ }
+ 
+ /******* V4L2 sub-device asynchronous registration callbacks***********/
+--- a/drivers/staging/media/atomisp/pci/atomisp_internal.h
++++ b/drivers/staging/media/atomisp/pci/atomisp_internal.h
+@@ -114,6 +114,9 @@
+ struct atomisp_input_subdev {
+ 	enum atomisp_camera_port port;
+ 	u32 code; /* MEDIA_BUS_FMT_* */
++	u32 padding_w;
++	u32 padding_h;
++	bool padding_override;
+ 	bool binning_support;
+ 	bool crop_support;
+ 	bool sensor_on;
+--- a/drivers/staging/media/atomisp/pci/atomisp_ioctl.c
++++ b/drivers/staging/media/atomisp/pci/atomisp_ioctl.c
+@@ -536,12 +536,18 @@
+ 		.which = V4L2_SUBDEV_FORMAT_ACTIVE,
+ 		.code = input->code,
+ 	};
++	u32 padding_w, padding_h;
++	const struct atomisp_format_bridge *format;
+ 	struct v4l2_subdev_state *act_sd_state;
+ 	int ret;
+ 
+ 	if (!input->sensor)
+ 		return -EINVAL;
+ 
++	format = atomisp_get_format_bridge(fsize->pixel_format);
++	if (!format)
++		return -EINVAL;
++
+ 	if (input->crop_support)
+ 		return atomisp_enum_framesizes_crop(isp, fsize);
+ 
+@@ -553,9 +559,17 @@
+ 	if (ret)
+ 		return ret;
+ 
++	padding_w = input->padding_override ? input->padding_w : pad_w;
++	padding_h = input->padding_override ? input->padding_h : pad_h;
++
++	if (format->sh_fmt == IA_CSS_FRAME_FORMAT_RAW) {
++		padding_w = 0;
++		padding_h = 0;
++	}
++
+ 	fsize->type = V4L2_FRMSIZE_TYPE_DISCRETE;
+-	fsize->discrete.width = fse.max_width - pad_w;
+-	fsize->discrete.height = fse.max_height - pad_h;
++	fsize->discrete.width = fse.max_width - padding_w;
++	fsize->discrete.height = fse.max_height - padding_h;
+ 
+ 	return 0;
+ }
+@@ -585,6 +599,14 @@
+ 			       act_sd_state, &fie);
+ 	if (act_sd_state)
+ 		v4l2_subdev_unlock_state(act_sd_state);
++	if (ret == -ENOIOCTLCMD) {
++		if (fival->index != 0)
++			return -EINVAL;
++		fival->type = V4L2_FRMIVAL_TYPE_DISCRETE;
++		fival->discrete.numerator = 1;
++		fival->discrete.denominator = 30;
++		return 0;
++	}
+ 	if (ret)
+ 		return ret;
+ 
+@@ -629,7 +651,8 @@
+ 		 *
+ 		 * FIXME: fix the pipeline to allow sensor format too.
+ 		 */
+-		if (format->sh_fmt == IA_CSS_FRAME_FORMAT_RAW)
++		if (format->sh_fmt == IA_CSS_FRAME_FORMAT_RAW &&
++		    format->mbus_code != code.code)
+ 			continue;
+ 
+ 		/* Found a match. Now let's pick f->index'th one. */
+@@ -1296,6 +1319,9 @@
+ 	}
+ 
+ 	parm->parm.capture.capturemode = asd->run_mode->val;
++	parm->parm.capture.capability = V4L2_CAP_TIMEPERFRAME;
++	parm->parm.capture.timeperframe.numerator = 1;
++	parm->parm.capture.timeperframe.denominator = 30;
+ 
+ 	return 0;
+ }
+--- a/drivers/staging/media/atomisp/pci/atomisp_v4l2.c
++++ b/drivers/staging/media/atomisp/pci/atomisp_v4l2.c
+@@ -25,6 +25,7 @@
+ 
+ #include "atomisp_cmd.h"
+ #include "atomisp_common.h"
++#include "atomisp_csi2.h"
+ #include "atomisp_fops.h"
+ #include "atomisp_ioctl.h"
+ #include "atomisp_internal.h"
+@@ -889,6 +890,15 @@
+ 	struct v4l2_subdev_state *try_sd_state, *act_sd_state;
+ 	int i, err;
+ 
++	input->padding_override =
++		atomisp_csi2_get_sensor_padding(input->sensor->dev,
++						&input->padding_w,
++						&input->padding_h);
++	if (input->padding_override)
++		dev_info(input->sensor->dev,
++			 "using ISP input padding %ux%u\n",
++			 input->padding_w, input->padding_h);
++
+ 	/*
+ 	 * FIXME: Drivers are not supposed to use __v4l2_subdev_state_alloc()
+ 	 * but atomisp needs this for try_fmt on its /dev/video# node since

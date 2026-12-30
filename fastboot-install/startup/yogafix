@@ -20,8 +20,8 @@ fix() {
       if $B mount -t ext4 -o rw,loop $img $M/s; then
         for f in $todo; do
           # existing files are rewritten in place, so owner, mode and security label stay as they were
-          c=vendor_configs_file; case $f in *bin/*|*lib/*) c=vendor_file;; esac
-          [ -e $v/$f ] || { : > $v/$f; $B chown 0:2000 $v/$f; $B chmod 644 $v/$f; /setctx $v/$f u:object_r:$c:s0; }
+          c=vendor_configs_file; m=644; case $f in *bin/*) c=vendor_file; m=755;; *lib/*|*lib64/*) c=vendor_file;; esac
+          [ -e $v/$f ] || { $B touch $v/$f; $B chown 0:2000 $v/$f; $B chmod $m $v/$f; /setctx $v/$f u:object_r:$c:s0; }
           $B cat $F/$f > $v/$f; $B sync
           $B cmp -s $F/$f $v/$f && say "installed $f" || say "FAILED $f"
         done
@@ -31,6 +31,42 @@ fix() {
   else say "system image not found"; fi
   $B sync; $B umount $M/p || say "partition still busy"
 }
-fix
+# Cameras (YB1-X90F only).
+# The firmware describes both cameras wrongly. This corrects a copy of the tablet's own table once, puts it on the
+# start partition for the boot menu to load at the next start. It never changes the firmware itself.
+# It does not restart by itself: right after installing, a restart would go to Lenovo's startup instead.
+# camtable refuses any table where the camera entries are not exactly as expected.
+# The table holds memory addresses chosen by the firmware, so the copy is made again if the memory layout changes.
+layout() { for i in /sys/firmware/memmap/*; do $B grep -q Non-volatile $i/type && echo $($B cat $i/start $i/end); done | $B sort; }
+cam() {
+  $B mkdir -p /sys $M/b; $B mount -t sysfs sysfs /sys
+  t=/sys/firmware/acpi/tables/DSDT; v=$(/camtable rev $t 2>/dev/null); b=
+  for d in /dev/mmcblk[0-9]p2; do
+    [ -b $d ] && $B mount -t vfat -o rw,iocharset=iso8859-1 $d $M/b && { [ -f $M/b/lineage/yogabook-boot.id ] && b=$d && break; $B umount $M/b; }
+  done
+  again=; c=$M/b/lineage/acpi-camera; layout > /layout
+  if [ -z "$b" ]; then say "cameras: start partition not found"
+  elif [ "$v" = 6 ] && $B cmp -s /layout $c.mem; then say "cameras: corrected table is active"
+  elif [ "$v" = 6 ]; then
+    say "cameras: memory layout changed, making the table again"
+    $B rm -f $c.cpio; echo x >> $c.redo; again=1
+    $B sed -i s/^cam_try=1/cam_try=0/ $M/b/boot/grub/grubenv
+  elif [ "$v" != 3 ]; then say "cameras: unknown firmware table (revision $v), left alone"
+  elif [ -f $c.cpio ]; then say "cameras: corrected table was not loaded, starting without cameras"
+  elif [ -f $c.redo ] && [ $($B wc -l < $c.redo) -gt 3 ]; then say "cameras: memory layout keeps changing, left alone"
+  elif /camtable fix $t /camera.aml; then
+    if /camtable cpio /camera.aml $c.new && $B cp /layout $c.mem && $B sync && $B mv $c.new $c.cpio
+    then say "cameras: corrected table saved, cameras work from the next start"
+    else say "cameras: could not save the corrected table"; $B rm -f $c.new; fi
+  else
+    say "cameras: this tablet's table is not the expected one, left alone"
+    u=$M/p/lineage/userdata/local/tmp   # leave a copy that adb can read
+    $B mount -t ext4 -o rw,noatime $p $M/p && { [ -d $u ] && $B cat $t > $u/dsdt-stock.aml && $B chmod 644 $u/dsdt-stock.aml; $B umount $M/p; }
+  fi
+  $B sync; [ -n "$b" ] && $B umount $M/b
+  $B umount /sys
+  [ -n "$again" ] && $B reboot -f
+}
+fix; cam
 $B umount /dev; $B umount /proc
 exec /init "$@"

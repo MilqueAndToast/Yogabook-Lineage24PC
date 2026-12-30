@@ -1,0 +1,9 @@
+service yogabook_cam /system/bin/sh /vendor/bin/yogabook-cam.sh
+    user root
+    group root system shell
+    oneshot
+    disabled
+    seclabel u:r:init:s0
+
+on property:sys.boot_completed=1
+    start yogabook_cam

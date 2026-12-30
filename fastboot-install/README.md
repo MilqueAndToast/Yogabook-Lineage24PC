@@ -1,6 +1,6 @@
 # Android 17 on the Yoga Book YB1-X90F, over one USB cable
 
-This kit installs the Android 17 build from [balajigb1967/Yogabook-Lineage24PC](https://github.com/balajigb1967/Yogabook-Lineage24PC) (`iso-build-32`) on a Lenovo Yoga Book **YB1-X90F** (the Wi-Fi Android model, 64 GB). It needs a Windows PC and a USB cable: no hub, keyboard or USB stick. It also fixes the touchscreen, the mousepad and USB debugging.
+This kit installs the Android 17 build from [balajigb1967/Yogabook-Lineage24PC](https://github.com/balajigb1967/Yogabook-Lineage24PC) (`iso-build-32`) on a Lenovo Yoga Book **YB1-X90F** (the Wi-Fi Android model, 64 GB). It needs a Windows PC and a USB cable: no hub, keyboard or USB stick. It also gets the touchscreen, the mousepad, both cameras, the speakers, key vibration and USB debugging working.
 
 > **Read this first**
 > - Tested on **one** YB1-X90F. Unlocking and installing each erase the tablet's apps, accounts and files. A mistake can leave it unable to start.
@@ -13,13 +13,16 @@ This kit installs the Android 17 build from [balajigb1967/Yogabook-Lineage24PC](
 | Item | State |
 |---|---|
 | Startup, picture, backlight, Halo keyboard keys, touchscreen | Works |
+| Speakers, key vibration | Works |
+| Both cameras: live picture and photos | Works from the second start on. Photos are 1600x1200 (rear, with autofocus) and 1920x1080 (front) |
+| Video recording | Works with sound, but the picture is choppy: about 4 to 5 frames a second |
 | Mousepad cursor and tap to click | Works in tests with simulated finger data on the tablet |
 | Wi-Fi | Connects |
 | USB debugging over the cable | Works through a USB hub or dock, with occasional short drops. A direct connection stalled; the fix for that is included but not confirmed |
 | Speed | Slow. Opening a panel takes about 60 ms a frame |
-| Sound, sleep, pen, charging | Not tested |
+| Headphones, microphone quality, sleep, pen, charging | Not tested |
 
-The installation was first done step by step with separate scripts. This kit combines them. Its images were compared with the ones on the working tablet, but the combined Windows script has only been run against a simulated tablet.
+The installation was first done step by step with separate scripts. This kit combines them. The drivers it builds were compared with the ones on the working tablet and contain the same code, but the combined Windows script has only been run against a simulated tablet.
 
 ## With or without root
 
@@ -65,9 +68,10 @@ Open the zip and copy only `boot.img` out. **Do not run or flash anything else f
 
 **From Lenovo itself:** in December 2026, Lenovo's [download page for the Yoga Book](https://pcsupport.lenovo.com/us/en/products/tablets/yoga-series/yoga-book/downloads/driver-list) had no firmware for this model, only the [kernel source code](https://pcsupport.lenovo.com/us/en/downloads/ds118515-open-source-code-lenovo-yb1-x90fl). Lenovo's PC program [Software Fix](https://support.lenovo.com/us/en/downloads/ds101291-rescue-and-smart-assistant-lmsa) (formerly Rescue and Smart Assistant) may still be able to fetch it. Lenovo support [suggested it for this model in 2021](https://forums.lenovo.com/t5/Yoga-Book-Android/Lenovo-Yoga-Book-YB1-X90F-brick-and-won-t-start-after-update/m-p/5097395), but we did not try it. Its rescue function erases the tablet.
 
-## Two ways into fastboot
+## Three ways into fastboot
 
 - **From Lenovo's Android:** `adb reboot bootloader`
+- **From Android 17:** `.\yogabook.ps1 Fastboot`, without any buttons. It needs USB debugging, and it works after step 8
 - **DnX mode, the dependable way:** with the tablet off, hold both volume buttons and Power. `yogabook.ps1` recognizes this mode and starts the tablet's own fastboot from it. It needs the files from step 5.
 
 If Windows does not recognize the tablet in either mode, run `tools\usb-driver.ps1` as administrator while it is connected.
@@ -82,7 +86,7 @@ Steps marked **Linux** run in this folder in WSL. Steps marked **PC** run in Pow
 sudo ./build.sh /root/yogabook /mnt/c/Users/YOU/.android/adbkey.pub
 ```
 
-This downloads 6 GB, checks it, builds four drivers and prepares the images. If it stops, run it again; finished steps are skipped. The second argument is optional: it approves your PC for USB debugging in advance, which helps if touch does not work. The file exists once you have used `adb` on that PC.
+This downloads 6 GB, checks it, builds ten drivers and the camera library, and prepares the images. If it stops, run it again; finished steps are skipped. The second argument is optional: it approves your PC for USB debugging in advance, which helps if touch does not work. The file exists once you have used `adb` on that PC.
 
 Then build the backup program from the `boot.img` in [Lenovo's package](#lenovos-firmware-package), here placed in `C:\yogabook`, and copy the kit to Windows:
 
@@ -122,7 +126,7 @@ The tablet runs a small program from memory. It sets every partition except the 
 sudo ./backup/prepare.sh /mnt/c/yogabook/yogabook-backup /mnt/c/yogabook/kit
 ```
 
-This checks the backup again, confirms that your partitions match this kit, and writes your own `loader.efi` and startup entries to `kit\tablet`. If it reports different partitions, stop: the kit does not fit your tablet.
+This checks the backup again, confirms that your partitions match this kit, writes your own `loader.efi` and startup entries to `kit\tablet`, and adds `loader.efi` to the two start partition images so that Android can restart into fastboot. If it reports different partitions, stop: the kit does not fit your tablet. **Do not share the images after this step.** They now contain Lenovo's file.
 
 ### 6. Turn off Secure Boot (PC and tablet)
 
@@ -152,6 +156,8 @@ Until this step, the next restart goes back to Lenovo's startup. When Android 17
 .\yogabook.ps1 MakeDefault
 ```
 
+The cameras work from this second start on. The first start only prepares a corrected copy of a firmware table for them. The firmware itself is not changed.
+
 ## If something goes wrong
 
 | What you see | What to do |
@@ -161,7 +167,9 @@ Until this step, the next restart goes back to Lenovo's startup. When Android 17
 | The tablet restarts again and again | Hold Power until it is off, then use DnX mode and `Install` or `Update` |
 | "install folder not found on any disk" | The large image was not written correctly. Run `Install` again |
 | Android starts but touch does not work | Choose "Android 17 (with startup messages)" in the start menu and look for lines with `yogafix` |
-| The status bar stops reacting to taps and swipes | Turn the screen off and on. Android missed the end of a touch (seen once, cause unknown) |
+| No cameras after installing or updating | Restart once more. If they are still missing, `adb shell "logcat -d -b kernel"` shows lines with `yogafix: cameras` that say why |
+| Android stops starting after the cameras were added | Restart again: the start menu leaves the camera table out after a failed start. You can also choose "Android 17 without cameras" |
+| The camera picture freezes for a few seconds when you switch cameras | Wait. It recovered by itself after about 3 seconds |
 | adb stalls or shows "offline" | Connect through a USB hub or dock |
 
 **Going back to Lenovo's Android** has not been tested from start to finish. The kit never writes Lenovo's `system`, `boot`, `recovery` or first bootloader partition. In fastboot, run `fastboot flash oemvars kit\tablet\boot-order-original.txt`, then `fastboot flash bootloader2` with `p2-android_bootloader2.img` from your backup, then `fastboot format userdata`.
@@ -170,7 +178,7 @@ Do not install system updates from inside Android 17. An update replaces the pre
 
 ## Changing a fix later
 
-Edit the files in [fixes](fixes) or [startup](startup), delete `done-boot` in the work folder (and `done-modules` if you changed the driver patch), and run `build.sh` again. Copy the new `bootloader2` images and `SHA256SUMS.txt` to the kit on the PC and run `.\yogabook.ps1 Update`, with `-NoRoot` if you use that version. Your data stays.
+Edit the files in [fixes](fixes) or [startup](startup), delete `done-boot` in the work folder (and `done-modules` if you changed a driver), and run `build.sh` again. Then run step 5 again. Copy the new `bootloader2` images and `SHA256SUMS.txt` to the kit on the PC and run `.\yogabook.ps1 Update`, with `-NoRoot` if you use that version. Your data stays. After an update, restart the tablet once more to get the cameras back.
 
 ## What the fixes do
 
@@ -180,9 +188,14 @@ For how each problem was found, see [What we did, and why](WHAT-WE-DID.md).
 |---|---|---|
 | Touch and Halo keyboard drivers never start | Kernel 7.4-rc3 holds them back, waiting for a part that is never marked ready | `fw_devlink=permissive` in [startup/grub.cfg](startup/grub.cfg) |
 | No touchscreen or backlight driver | The build does not include the ones this model needs | `hideep` and `lp855x_bl`, added by [system/build-system.sh](system/build-system.sh) |
+| Taps open a right-click menu, then touch stops reacting | The touchscreen labels each new touch as a pen for a moment. Android then loses track of it and never sees it end | [fixes/touch](fixes/touch), one line in the `hideep` driver |
 | Touch still does nothing | The touchscreen has no settings file, so Android does not rotate it | [fixes/HiDeep_Touchscreen.idc](fixes/HiDeep_Touchscreen.idc) |
 | The cursor appears but does not move | 1. `halo-keyboard-handler` does not declare its mousepad as a touchpad. 2. A real finger reports a size of about 1200 on a scale of 0 to 255, so Android takes it for a palm | 1. [fixes/patch_halo.py](fixes/patch_halo.py) 2. [fixes/Halo_Keyboard_Touchpad.idc](fixes/Halo_Keyboard_Touchpad.idc) |
 | The PC does not see the tablet | No driver for the tablet's USB device port | `dwc3` and `dwc3-pci`, plus [fixes/yogabook-usb.sh](fixes/yogabook-usb.sh) |
+| No cameras | The firmware describes both cameras wrongly, and the drivers do not know this model | [fixes/camera](fixes/camera): `camtable.c` corrects a copy of the firmware's table, and a patch extends the drivers |
+| The camera app opens but shows no picture, or refuses sizes | The project's camera library asks for the full 8-megapixel size, which gives no live picture on this tablet | [fixes/camera/shim.patch](fixes/camera/shim.patch) picks a size that works and scales it to what the app asks for |
+| No sound, no key vibration | The firmware leaves out the sound chip and the two vibration drivers | [fixes/sound/yogabook-x90-audio.c](fixes/sound/yogabook-x90-audio.c) adds them |
+| Fastboot needs a button combination | Android 17 has no way to ask for it | [fixes/fastboot](fixes/fastboot) and an entry in the start menu |
 | adb stalls without a hub | Probably USB link power saving | [fixes/dwc3-pci-cherrytrail-lpm.patch](fixes/dwc3-pci-cherrytrail-lpm.patch) |
 | Android does not start after `fastboot -S` | Probably a position error past 4 GB in this 2016 bootloader, which Intel [fixed later](https://github.com/intel/kernelflinger/commit/77415a9f8d) | [tools/split_sparse.py](tools/split_sparse.py) makes pieces with no jump over 1 GB |
 
@@ -190,7 +203,7 @@ For how each problem was found, see [What we did, and why](WHAT-WE-DID.md).
 
 **How it starts:** `bootloader2` holds GRUB, the kernel and two startup images. The second one, `yogafix.img`, runs [startup/yogafix](startup/yogafix) first. That copies the fixed files into `system.img` if they are missing or different, then starts Android. If a step fails, Android still starts.
 
-[test](test) has a stand-in touch device for testing in a virtual machine, and a script that records a real finger over adb.
+[test](test) has a stand-in touch device for testing in a virtual machine, a script that records a real finger over adb, and `run-camera-test.sh`, which checks the camera library on a PC with every picture size.
 
 ## Not included
 
@@ -198,6 +211,15 @@ Lenovo's files (`boot.img`, `loader.efi`), the Android image and the kernel sour
 
 ## License
 
-The files in this folder are under the [MIT license](LICENSE), with one exception: [fixes/dwc3-pci-cherrytrail-lpm.patch](fixes/dwc3-pci-cherrytrail-lpm.patch) changes Linux kernel code, so it is under [GPL-2.0](LICENSE-GPL-2.0.txt).
+The files in this folder are under the [MIT license](LICENSE), except for these, which are under [GPL-2.0](LICENSE-GPL-2.0.txt) because they change Linux kernel code or come from GPL projects:
+
+| File | Based on |
+|---|---|
+| [fixes/dwc3-pci-cherrytrail-lpm.patch](fixes/dwc3-pci-cherrytrail-lpm.patch), [fixes/touch](fixes/touch) | Linux |
+| [fixes/camera/yb1-x90f-cameras.patch](fixes/camera/yb1-x90f-cameras.patch) | Linux and the original project's camera patches |
+| [fixes/camera/camtable.c](fixes/camera/camtable.c) (GPL-2.0 or later) | [mbicz/yogabook-camera](https://github.com/mbicz/yogabook-camera), Copyright (C) 2026 Michal Bicz |
+| [fixes/sound/yogabook-x90-audio.c](fixes/sound/yogabook-x90-audio.c) | Wiring details from [jekhor/yogabook-linux-kernel](https://github.com/jekhor/yogabook-linux-kernel) |
+
+[fixes/camera/shim.patch](fixes/camera/shim.patch) changes a file of the original project, which has no license. Our changes in it are MIT; the file itself is not ours.
 
 This covers only this folder. The rest of the repository comes from [the original project](https://github.com/balajigb1967/Yogabook-Lineage24PC), which had no license when this folder was added. The images you build also contain other people's software, such as Android, Linux and Google's apps, which keeps its own terms.

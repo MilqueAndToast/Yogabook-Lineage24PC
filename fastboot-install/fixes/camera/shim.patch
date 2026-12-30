@@ -1,0 +1,234 @@
+--- a/src/camera_atomisp_shim.c
++++ b/src/camera_atomisp_shim.c
+@@ -50,6 +50,15 @@
+                     uint8_t *dst_v, int dst_stride_v,
+                     int width, int height);
+ 
++extern int I420Scale(const uint8_t *src_y, int src_stride_y,
++                     const uint8_t *src_u, int src_stride_u,
++                     const uint8_t *src_v, int src_stride_v,
++                     int src_width, int src_height,
++                     uint8_t *dst_y, int dst_stride_y,
++                     uint8_t *dst_u, int dst_stride_u,
++                     uint8_t *dst_v, int dst_stride_v,
++                     int dst_width, int dst_height, int filtering);
++
+ #define ANDROID_LOG_INFO 4
+ #define ANDROID_LOG_WARN 5
+ #define SHIM_TAG "AtomIspCamShim"
+@@ -81,6 +90,9 @@
+     uint32_t height;
+     uint32_t bytesperline;
+     uint32_t sizeimage;
++    uint32_t out_w; /* size reported to Android; smaller than width x height when cropped and scaled here */
++    uint32_t out_h;
++    uint32_t rep_size; /* frame size reported to Android, see report_size() */
+     int subdev_fd;
+     int vcm_fd;
+     int cur_exp;
+@@ -564,6 +576,59 @@
+     return real_closedir(dirp);
+ }
+ 
++/*
++ * The driver offers 3248x2432 and 1616x1208 (rear) and 1920x1080 (front). Apps look for standard sizes and give up without
++ * them, so the standard sizes below are offered instead (Lenovo's own list plus 1600x1200 and 1280x960). The camera always
++ * runs at the size native_size() picks, and MJPGToI420() crops and scales.
++ */
++static const uint32_t std_sizes[][2] = {
++    { 1920, 1080 }, { 1600, 1200 }, { 1440, 1080 }, { 1280, 960 }, { 1280, 720 }, { 1024, 768 }, { 720, 480 },
++    { 640, 480 }, { 640, 360 }, { 352, 288 }, { 320, 240 }, { 320, 180 }, { 176, 144 },
++};
++#define N_STD (sizeof(std_sizes) / sizeof(std_sizes[0]))
++
++/* The camera service refuses frames of more than width x height x 3 bytes, but these always have the camera's own size. */
++static uint32_t report_size(uint32_t size, uint32_t w, uint32_t h) {
++    uint32_t most = w * h * 3 / 2;
++    return size > most ? most : size;
++}
++
++/* The largest of the driver's sizes that is no wider than 1920. */
++static int native_size(int fd, uint32_t *w, uint32_t *h) {
++    struct v4l2_frmsizeenum s;
++    uint32_t bw = 0, bh = 0;
++    for (uint32_t i = 0; i < 16; i++) {
++        memset(&s, 0, sizeof(s));
++        s.index = i;
++        s.pixel_format = V4L2_PIX_FMT_YUV420;
++        if (real_ioctl(fd, (int)VIDIOC_ENUM_FRAMESIZES, &s) != 0 || s.type != V4L2_FRMSIZE_TYPE_DISCRETE) break;
++        if (s.discrete.width > 1920 || s.discrete.width * s.discrete.height <= bw * bh) continue;
++        bw = s.discrete.width;
++        bh = s.discrete.height;
++    }
++    if (!bw) return -1;
++    *w = bw;
++    *h = bh;
++    return 0;
++}
++
++/* Is this a standard size that has to be made from the camera's own size? */
++static int is_scaled_size(uint32_t w, uint32_t h, uint32_t nw, uint32_t nh) {
++    for (size_t i = 0; i < N_STD; i++)
++        if (std_sizes[i][0] == w && std_sizes[i][1] == h) return w <= nw && h <= nh && (w < nw || h < nh);
++    return 0;
++}
++
++/* Largest centered part of w x h with the shape of dw x dh, on even coordinates. */
++static void center_crop(int w, int h, int dw, int dh, int *x, int *y, int *cw, int *ch) {
++    *cw = w;
++    *ch = h;
++    if ((int64_t)w * dh > (int64_t)h * dw) *cw = (int)((int64_t)h * dw / dh) & ~1;
++    else *ch = (int)((int64_t)w * dh / dw) & ~1;
++    *x = ((w - *cw) / 2) & ~1;
++    *y = ((h - *ch) / 2) & ~1;
++}
++
+ int ioctl(int fd, int request, ...) {
+     ensure_init();
+     va_list ap;
+@@ -602,6 +667,19 @@
+         struct v4l2_frmsizeenum *s = (struct v4l2_frmsizeenum *)arg;
+         if (!s) return real_ioctl(fd, request, arg);
+         uint32_t orig_pf = s->pixel_format;
++        uint32_t nw, nh;
++        if (orig_pf == V4L2_PIX_FMT_MJPEG && native_size(fd, &nw, &nh) == 0) {
++            uint32_t n = 0;
++            for (size_t i = 0; i < N_STD; i++) {
++                if (std_sizes[i][0] > nw || std_sizes[i][1] > nh || n++ != s->index) continue;
++                s->type = V4L2_FRMSIZE_TYPE_DISCRETE;
++                s->discrete.width = std_sizes[i][0];
++                s->discrete.height = std_sizes[i][1];
++                return 0;
++            }
++            *__errno() = 22 /* EINVAL */;
++            return -1;
++        }
+         if (orig_pf == V4L2_PIX_FMT_MJPEG) {
+             s->pixel_format = V4L2_PIX_FMT_YUV420;
+         }
+@@ -617,7 +695,14 @@
+         if (orig_pf == V4L2_PIX_FMT_MJPEG) {
+             iv->pixel_format = V4L2_PIX_FMT_YUV420;
+         }
++        uint32_t iw = iv->width, ih = iv->height, nw, nh;
++        if (orig_pf == V4L2_PIX_FMT_MJPEG && native_size(fd, &nw, &nh) == 0 && is_scaled_size(iw, ih, nw, nh)) {
++            iv->width = nw;
++            iv->height = nh;
++        }
+         int rc = real_ioctl(fd, request, arg);
++        iv->width = iw;
++        iv->height = ih;
+         if (rc < 0 && iv->index == 0) {
+             iv->type = V4L2_FRMIVAL_TYPE_DISCRETE;
+             iv->discrete.numerator = 1;
+@@ -633,8 +718,15 @@
+         if (!fmt || fmt->type != V4L2_BUF_TYPE_VIDEO_CAPTURE)
+             return real_ioctl(fd, request, arg);
+         int req_mjpg = (fmt->fmt.pix.pixelformat == V4L2_PIX_FMT_MJPEG);
++        uint32_t out_w = 0, out_h = 0, nw, nh;
+         if (req_mjpg && req != (uint32_t)VIDIOC_G_FMT) {
+             fmt->fmt.pix.pixelformat = V4L2_PIX_FMT_YUV420;
++            if (native_size(fd, &nw, &nh) == 0 && is_scaled_size(fmt->fmt.pix.width, fmt->fmt.pix.height, nw, nh)) {
++                out_w = fmt->fmt.pix.width;
++                out_h = fmt->fmt.pix.height;
++                fmt->fmt.pix.width = nw;
++                fmt->fmt.pix.height = nh;
++            }
+         }
+         if (req == (uint32_t)VIDIOC_S_FMT) {
+             struct v4l2_control rm = {
+@@ -655,6 +747,9 @@
+                     st->height = fmt->fmt.pix.height;
+                     st->bytesperline = fmt->fmt.pix.bytesperline ? fmt->fmt.pix.bytesperline : fmt->fmt.pix.width;
+                     st->sizeimage = fmt->fmt.pix.sizeimage;
++                    st->out_w = out_w;
++                    st->out_h = out_h;
++                    st->rep_size = report_size(st->sizeimage, out_w ? out_w : st->width, out_h ? out_h : st->height);
+                     st->frame_cnt = 0;
+                     st->prev_valid = 0;
+                     st->af_state = (st->vcm_fd >= 0) ? 1 : 0;
+@@ -663,10 +758,24 @@
+                 }
+                 pthread_mutex_unlock(&g_lock);
+                 __android_log_print(ANDROID_LOG_INFO, SHIM_TAG,
+-                    "S_FMT fd=%d %ux%u bpl=%u size=%u",
++                    "S_FMT fd=%d %ux%u bpl=%u size=%u for %ux%u",
+                     fd, fmt->fmt.pix.width, fmt->fmt.pix.height,
+-                    fmt->fmt.pix.bytesperline, fmt->fmt.pix.sizeimage);
++                    fmt->fmt.pix.bytesperline, fmt->fmt.pix.sizeimage,
++                    out_w ? out_w : fmt->fmt.pix.width, out_h ? out_h : fmt->fmt.pix.height);
++            }
++            if (req == (uint32_t)VIDIOC_G_FMT) {
++                pthread_mutex_lock(&g_lock);
++                v4l2_fd_state_t *st = find_fd_locked(fd);
++                if (st && st->is_yuv420_fake_mjpg) { out_w = st->out_w; out_h = st->out_h; }
++                pthread_mutex_unlock(&g_lock);
+             }
++            if (out_w && out_h) {
++                fmt->fmt.pix.width = out_w;
++                fmt->fmt.pix.height = out_h;
++                fmt->fmt.pix.bytesperline = out_w;
++            }
++            if (req_mjpg || (req == (uint32_t)VIDIOC_G_FMT && real_pf == V4L2_PIX_FMT_YUV420))
++                fmt->fmt.pix.sizeimage = report_size(fmt->fmt.pix.sizeimage, fmt->fmt.pix.width, fmt->fmt.pix.height);
+             if (req_mjpg || (req == (uint32_t)VIDIOC_G_FMT && real_pf == V4L2_PIX_FMT_YUV420)) {
+                 fmt->fmt.pix.pixelformat = V4L2_PIX_FMT_MJPEG;
+             }
+@@ -722,6 +831,13 @@
+             __android_log_print(ANDROID_LOG_WARN, SHIM_TAG,
+                 "DQBUF fd=%d rc=%d errno=%d", fd, rc, *__errno());
+         }
++        if (rc == 0) {
++            struct v4l2_buffer *b = (struct v4l2_buffer *)arg;
++            pthread_mutex_lock(&g_lock);
++            st = find_fd_locked(fd);
++            if (st && st->is_yuv420_fake_mjpg && b->bytesused > st->rep_size) b->bytesused = st->rep_size;
++            pthread_mutex_unlock(&g_lock);
++        }
+         return rc;
+     }
+ 
+@@ -730,6 +846,13 @@
+ 
+ void *mmap(void *addr, size_t len, int prot, int flags, int fd, off_t off) {
+     ensure_init();
++    if (fd >= 0) {
++        /* Android maps as many bytes as it was told a frame has; map the whole frame. */
++        pthread_mutex_lock(&g_lock);
++        v4l2_fd_state_t *st = find_fd_locked(fd);
++        if (st && st->is_yuv420_fake_mjpg && len < st->sizeimage) len = st->sizeimage;
++        pthread_mutex_unlock(&g_lock);
++    }
+     void *ptr = real_mmap(addr, len, prot, flags, fd, off);
+     if (ptr != MAP_FAILED && fd >= 0) {
+         pthread_mutex_lock(&g_lock);
+@@ -755,6 +878,7 @@
+     for (int i = 0; i < MAX_TRACKED_MAPS; i++) {
+         if (g_maps[i].in_use && g_maps[i].addr == addr) {
+             g_maps[i].in_use = 0;
++            if (len < g_maps[i].len) len = g_maps[i].len;
+             break;
+         }
+     }
+@@ -1159,9 +1283,20 @@
+         int copy_w = (dst_width < (int)w) ? dst_width : (int)w;
+         int copy_h = (dst_height < (int)h) ? dst_height : (int)h;
+         if (copy_w <= 2 || copy_h <= 2) return -1;
+-        int rc = I420Copy(src_y, stride_y, src_u, stride_uv, src_v, stride_uv,
++        int rc;
++        if (copy_w == (int)w && copy_h == (int)h) {
++            rc = I420Copy(src_y, stride_y, src_u, stride_uv, src_v, stride_uv,
+                           dst_y, dst_stride_y, dst_u, dst_stride_u, dst_v, dst_stride_v,
+                           copy_w, copy_h);
++        } else {
++            int cx, cy, cw_src, ch_src;
++            center_crop((int)w, (int)h, copy_w, copy_h, &cx, &cy, &cw_src, &ch_src);
++            rc = I420Scale(src_y + (size_t)cy * stride_y + cx, stride_y,
++                           src_u + (size_t)(cy / 2) * stride_uv + cx / 2, stride_uv,
++                           src_v + (size_t)(cy / 2) * stride_uv + cx / 2, stride_uv, cw_src, ch_src,
++                           dst_y, dst_stride_y, dst_u, dst_stride_u, dst_v, dst_stride_v,
++                           copy_w, copy_h, 3 /* kFilterBox */);
++        }
+         if (rc == 0) {
+             uint8_t y_lut[256], u_lut[256], v_lut[256];
+             build_tone_luts(sw_gain_q8, u_bias_q8, v_bias_q8, 16, y_lut, u_lut, v_lut);
