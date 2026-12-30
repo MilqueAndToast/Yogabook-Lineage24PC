@@ -174,6 +174,8 @@ Edit the files in [fixes](fixes) or [startup](startup), delete `done-boot` in th
 
 ## What the fixes do
 
+For how each problem was found, see [What we did, and why](WHAT-WE-DID.md).
+
 | Problem | Cause | Fix |
 |---|---|---|
 | Touch and Halo keyboard drivers never start | Kernel 7.4-rc3 holds them back, waiting for a part that is never marked ready | `fw_devlink=permissive` in [startup/grub.cfg](startup/grub.cfg) |
