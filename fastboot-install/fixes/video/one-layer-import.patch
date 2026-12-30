@@ -1,0 +1,32 @@
+diff --git a/src/i965_drv_video.c b/src/i965_drv_video.c
+index 23033e1..7d0ae48 100644
+--- a/src/i965_drv_video.c
++++ b/src/i965_drv_video.c
+@@ -2065,6 +2065,27 @@ i965_surface_external_memory2(VADriverContextP ctx,
+ 	ASSERT_RET(memory_attribute->num_objects == 1, VA_STATUS_ERROR_INVALID_PARAMETER);
+ 	ASSERT_RET(memory_attribute->num_layers, VA_STATUS_ERROR_INVALID_PARAMETER);
+ 
++	/*
++	 * A picture may also come as one layer with all its planes (VA_EXPORT_SURFACE_COMPOSED_LAYERS).
++	 * The code below wants a layer for each plane.
++	 */
++	VADRMPRIMESurfaceDescriptor separate;
++	if (memory_attribute->num_layers == 1 && memory_attribute->layers[0].num_planes > 1) {
++		const uint32_t planes = memory_attribute->layers[0].num_planes;
++
++		ASSERT_RET(planes <= 4, VA_STATUS_ERROR_INVALID_PARAMETER);
++		separate = *memory_attribute;
++		separate.num_layers = planes;
++		for (uint32_t p = 0; p < planes; p++) {
++			ASSERT_RET(memory_attribute->layers[0].object_index[p] == 0, VA_STATUS_ERROR_INVALID_PARAMETER);
++			separate.layers[p].num_planes = 1;
++			separate.layers[p].object_index[0] = 0;
++			separate.layers[p].offset[0] = memory_attribute->layers[0].offset[p];
++			separate.layers[p].pitch[0] = memory_attribute->layers[0].pitch[p];
++		}
++		memory_attribute = &separate;
++	}
++
+ 	obj_surface->size = memory_attribute->objects[0].size;
+ 	obj_surface->bo = drm_intel_bo_gem_create_from_prime(i965->intel.bufmgr,
+ 														 memory_attribute->objects[0].fd,

@@ -10,6 +10,7 @@ The work was done on one tablet on December 29 and 30, 2026. Where we are not su
 - [Installing without a hub](#installing-without-a-hub)
 - [The image that wrote "successfully" but was damaged](#the-image-that-wrote-successfully-but-was-damaged)
 - [Getting the hardware to work](#getting-the-hardware-to-work)
+- [Chrome and video](#chrome-and-video)
 - [How the fixes get into Android](#how-the-fixes-get-into-android)
 - [Safety changes](#safety-changes)
 - [The version without root](#the-version-without-root)
@@ -131,6 +132,31 @@ A driver loads only if it matches the kernel. [tools/kernelinfo.py](tools/kernel
 
 Opening a panel takes about 60 ms a frame, where 16 ms would look smooth. The processor and the graphics chip both run at full speed while it happens. On our tablet we tried turning off window blur and compiling the main apps in advance. Neither made a measurable difference. Shorter animations may feel quicker, but they do not change the speed. None of this is in the kit.
 
+## Chrome and video
+
+### Chrome crashes
+
+Chrome 159 crashed again and again on our tablet: its graphics process could not create picture buffers and kept restarting. We tried eight settings, for 15 seconds each. Only `--disable-features=AndroidSurfaceControl` stopped it. Web pages and YouTube then opened without restarts in those tests, but WebGL pages (3D graphics) still failed. In a later video test with the setting on, five graphics errors were logged again.
+
+The setting is **not in the kit**. Chrome reads it from the file `/data/local/tmp/chrome-command-line` only while Chrome is chosen as the debug app, and then shows a warning about stability and security. We have not tested whether it lasts over a restart.
+
+### Video decoding in the graphics chip
+
+The original project includes a service that gives video work to the graphics chip, but its Intel driver does not support this older chip (Cherry Trail). The processor did everything. [startup/build-video-driver.sh](startup/build-video-driver.sh) builds Intel's older i965 driver, which does. [A small patch](fixes/video/one-layer-import.patch) makes it accept a picture that arrives as one layer with two planes.
+
+Android now lists hardware decoders for H.264 and VP8, and a hardware encoder for H.264. YouTube normally chose a format the chip cannot decode, so for the test we made the page ask for H.264:
+
+| YouTube 720p60 in Chrome | Chrome's page process | Dropped frames |
+|---|---|---|
+| Before, normal format | about 231% of one core | 311 of 567 |
+| With the driver, H.264 | about 111% of one core | 156 of 303 |
+
+Each is one short run. The processor has much less to do, but the picture is **not smoother yet**, and we do not know why. The kit does not change which format YouTube picks.
+
+The driver reports that it can decode H.265, but Android does not list it. We have not found out why.
+
+After we wrote the image with this driver, the first restart ended in a black screen until we held the power button. The startup log shows the driver being installed only at the next start, so it is probably not the cause, but we do not know what was. One more restart worked normally.
+
 ## How the fixes get into Android
 
 The backlight driver and a first copy of the touchscreen driver are built into the Android image. All other fixes are kept in the small start partition instead, in `yogafix.img`.
@@ -159,7 +185,7 @@ In a virtual machine, a test program got root control from the same kernel witho
 
 | Where | What |
 |---|---|
-| On the tablet | Backup, BIOS entry, writing, both kinds of start entry, DnX recovery, startup, picture, backlight, keyboard keys, touchscreen, speakers, key vibration, both cameras (live picture, photos, video), full-size and turned photos with the keyboard folded back, opening the only profile by itself, Wi-Fi connection, USB debugging through a dock, restarting into fastboot by command |
+| On the tablet | Backup, BIOS entry, writing, both kinds of start entry, DnX recovery, startup, picture, backlight, keyboard keys, touchscreen, speakers, key vibration, both cameras (live picture, photos, video), full-size and turned photos with the keyboard folded back, opening the only profile by itself, H.264 decoding in the graphics chip, Wi-Fi connection, USB debugging through a dock, restarting into fastboot by command |
 | On the tablet, with simulated fingers | Mousepad cursor and tap to click, at the sizes that a real finger gave |
 | In a virtual machine | The backup program with a stand-in tablet, driver loading, startup, the version without root, the camera safety net |
 | On a PC | The camera library with every picture size and keyboard position, and with failures while taking a photo, the old bootloader's behavior with large images, and a clean build compared with the images on the working tablet |
@@ -169,8 +195,10 @@ In a virtual machine, a test program got root control from the same kernel witho
 
 - The mousepad with a real finger, now that the palm fix is in place
 - USB debugging with the tablet plugged straight into a PC
-- Smoother video
+- Smoother video recording
 - Headphones, sleep, pen and charging
 - A full return to Lenovo's Android
 - `yogabook.ps1` and the version without root on a real tablet
-- Chrome crashed again and again on our tablet after it updated itself. We have not looked into it yet
+- Chrome: a lasting fix for the crashes, and WebGL
+- Video playback: dropped frames, H.265, and getting YouTube to choose H.264 by itself
+- The black screen after one update

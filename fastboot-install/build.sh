@@ -12,7 +12,7 @@ here=$(cd "$(dirname "$0")" && pwd); repo=$(dirname "$here"); bundle=$repo/bundl
 key=${2:+$(realpath "$2")}; [ -z "$key" ] || [ -s "$key" ] || { echo "no such key file: $key"; exit 1; }
 mkdir -p "$1"; work=$(realpath "$1"); out=$work/kit; mkdir -p "$out"
 case $(stat -f -c %T "$work") in ext2/ext3|btrfs|xfs) ;; *) echo "WORK_DIR must be on a Linux disk (ext4, btrfs or xfs)"; exit 1;; esac
-missing=; for c in git curl gcc make flex bison bc patch cpio busybox python3 modinfo modprobe strip setfattr e2fsck mke2fs mkfs.fat mcopy ext2simg; do command -v $c >/dev/null || missing="$missing $c"; done
+missing=; for c in git curl gcc make flex bison bc patch cpio busybox python3 modinfo modprobe strip setfattr e2fsck mke2fs mkfs.fat mcopy ext2simg meson ninja unzip pkg-config; do command -v $c >/dev/null || missing="$missing $c"; done
 mkimage=$(command -v grub2-mkimage || command -v grub-mkimage || true); [ -n "$mkimage" ] || missing="$missing grub-mkimage"
 [ -z "$missing" ] || { echo "please install the packages that provide:$missing (see README.md)"; exit 1; }
 
@@ -36,16 +36,17 @@ do_modules() {
   python3 -I "$here/tools/kernelinfo.py" "$bundle/kernel/kernel-7.4" "$work/kernel.config" "$work/kernel.symvers"
   bash "$here/startup/build-modules.sh" "$kernel" "$work/kernel.config" "$work/kernel.symvers" $release "$bundle/kernel/modules_74_flat.tar.xz" "$work/modules"
 }
+do_video()   { bash "$here/startup/build-video-driver.sh" "$work/video" "$iso" "$work/i965_drv_video.so"; }
 do_system()  { bash "$here/system/build-system.sh" "$iso" "$work/modules" "$work/system.img" "$key"; }
 do_boot() {
-  bash "$here/startup/build-yogafix.sh" "$bundle/halo_keyboard/halo-keyboard-handler" "$work/modules" "$iso" "$work/yogafix.img"
+  bash "$here/startup/build-yogafix.sh" "$bundle/halo_keyboard/halo-keyboard-handler" "$work/modules" "$iso" "$work/yogafix.img" "$work/i965_drv_video.so"
   bash "$here/startup/build-bootloader2.sh" "$iso" "$work/yogafix.img" "$mkimage" "$out/bootloader2.img"
   bash "$here/startup/build-bootloader2.sh" "$iso" "$work/yogafix.img" "$mkimage" "$out/bootloader2-noroot.img" noroot
 }
 do_userdata() { bash "$here/system/build-userdata.sh" "$iso" "$work/system.img" "$out/userdata-pieces"; }
 
 step iso & a=$!; step source & b=$!; wait $a; wait $b
-step modules
+step modules & a=$!; step video & b=$!; wait $a; wait $b
 step system & a=$!; step boot & b=$!; wait $a; wait $b
 step userdata
 cd "$out"; sha256sum bootloader2.img bootloader2-noroot.img userdata-pieces/part-*.simg > SHA256SUMS.txt

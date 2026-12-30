@@ -16,6 +16,8 @@ This kit installs the Android 17 build from [balajigb1967/Yogabook-Lineage24PC](
 | Speakers, key vibration | Works |
 | Both cameras: live picture and photos | Works from the second start on. Photos are up to 3200x2400 (rear, with autofocus) and 1920x1080 (front). The rear picture turns the right way up when you fold the keyboard behind the screen |
 | Video recording | Works with sound, but the picture is choppy: about 4 to 5 frames a second |
+| Playing video | The graphics chip now decodes H.264, seen working in Chrome. YouTube at 720p60 still drops about half the frames. VP8 is offered but not tested. VP9, AV1 and H.265 are not offered, so the processor does that work |
+| Chrome | Crashes repeatedly with its normal settings (seen with version 159), and 3D web pages (WebGL) do not work. See [Chrome and video](WHAT-WE-DID.md#chrome-and-video) |
 | Mousepad cursor and tap to click | Works in tests with simulated finger data on the tablet |
 | Wi-Fi | Connects |
 | USB debugging over the cable | Works through a USB hub or dock, with occasional short drops. A direct connection stalled; the fix for that is included but not confirmed |
@@ -42,11 +44,11 @@ You can switch later without losing data: `.\yogabook.ps1 Update -NoRoot` or `.\
 ## What you need
 
 - The tablet, well charged, and a USB data cable.
-- A Windows 10 or 11 PC with about 60 GB free, [Android platform-tools](https://developer.android.com/tools/releases/platform-tools) on PATH, and [Google's USB driver](https://developer.android.com/studio/run/win-usb).
+- A Windows 10 or 11 PC with about 65 GB free, [Android platform-tools](https://developer.android.com/tools/releases/platform-tools) on PATH, and [Google's USB driver](https://developer.android.com/studio/run/win-usb).
 - Linux for building. [WSL](https://learn.microsoft.com/windows/wsl/install) on the same PC is fine. Tested with Fedora 45:
 
   ```
-  sudo dnf install git curl gcc make flex bison bc patch cpio file busybox python3 kmod attr e2fsprogs dosfstools mtools android-tools grub2-tools-extra grub2-efi-x64-modules openssl-devel elfutils-libelf-devel dwarves
+  sudo dnf install git curl gcc make flex bison bc patch cpio file busybox python3 kmod attr e2fsprogs dosfstools mtools android-tools grub2-tools-extra grub2-efi-x64-modules openssl-devel elfutils-libelf-devel dwarves meson ninja-build unzip pkgconf-pkg-config
   ```
 - Lenovo's firmware package for the YB1-X90F, for its `boot.img` (see [below](#lenovos-firmware-package)).
 
@@ -86,7 +88,7 @@ Steps marked **Linux** run in this folder in WSL. Steps marked **PC** run in Pow
 sudo ./build.sh /root/yogabook /mnt/c/Users/YOU/.android/adbkey.pub
 ```
 
-This downloads 6 GB, checks it, builds ten drivers and the camera library, and prepares the images. If it stops, run it again; finished steps are skipped. The second argument is optional: it approves your PC for USB debugging in advance, which helps if touch does not work. The file exists once you have used `adb` on that PC.
+This downloads about 7 GB, checks it, builds ten drivers, the camera library and the video driver, and prepares the images. If it stops, run it again; finished steps are skipped. The second argument is optional: it approves your PC for USB debugging in advance, which helps if touch does not work. The file exists once you have used `adb` on that PC.
 
 Then build the backup program from the `boot.img` in [Lenovo's package](#lenovos-firmware-package), here placed in `C:\yogabook`, and copy the kit to Windows:
 
@@ -181,7 +183,7 @@ Do not install system updates from inside Android 17. An update replaces the pre
 
 ## Changing a fix later
 
-Edit the files in [fixes](fixes) or [startup](startup), delete `done-boot` in the work folder (and `done-modules` if you changed a driver), and run `build.sh` again. Then run step 5 again. Copy the new `bootloader2` images and `SHA256SUMS.txt` to the kit on the PC and run `.\yogabook.ps1 Update`, with `-NoRoot` if you use that version. Your data stays. After an update, restart the tablet once more to get the cameras back.
+Edit the files in [fixes](fixes) or [startup](startup), delete `done-boot` in the work folder (and `done-modules` if you changed a driver), and run `build.sh` again. For the video driver, delete `done-video` as well. Then run step 5 again. Copy the new `bootloader2` images and `SHA256SUMS.txt` to the kit on the PC and run `.\yogabook.ps1 Update`, with `-NoRoot` if you use that version. Your data stays. After an update, restart the tablet once more to get the cameras back.
 
 ## What the fixes do
 
@@ -226,6 +228,7 @@ The files in this folder are under the [MIT license](LICENSE), except for these,
 | [fixes/dwc3-pci-cherrytrail-lpm.patch](fixes/dwc3-pci-cherrytrail-lpm.patch), [fixes/touch](fixes/touch) | Linux |
 | [fixes/camera/yb1-x90f-cameras.patch](fixes/camera/yb1-x90f-cameras.patch) | Linux and the original project's camera patches |
 | [fixes/camera/camtable.c](fixes/camera/camtable.c) (GPL-2.0 or later) | [mbicz/yogabook-camera](https://github.com/mbicz/yogabook-camera), Copyright (C) 2026 Michal Bicz |
+| [fixes/video/one-layer-import.patch](fixes/video/one-layer-import.patch) | [Intel's i965 video driver](https://github.com/intel/intel-vaapi-driver) (MIT) |
 | [fixes/sound/yogabook-x90-audio.c](fixes/sound/yogabook-x90-audio.c) | Wiring details from [jekhor/yogabook-linux-kernel](https://github.com/jekhor/yogabook-linux-kernel) |
 
 [fixes/camera/shim.patch](fixes/camera/shim.patch) changes a file of the original project, which has no license. Our changes in it are MIT; the file itself is not ours.
