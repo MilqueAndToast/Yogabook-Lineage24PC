@@ -1,14 +1,17 @@
 #!/system/bin/sh
 # SPDX-License-Identifier: MIT
-# On the YB1-X90 the TS3A227E reports two independent ALSA jack controls.
+# On the YB1-X90 and X91 the TS3A227E reports two independent ALSA jack controls.
 # Read these, not the writable DAPM switches that audio init resets at boot.
 export PATH=/system/bin:/vendor/bin
 mixer=/vendor/bin/tinymix
 [ -x "$mixer" ] || exit 0
 
 find_card() {
-    # The X90 module registers this device only after its DMI check.
-    [ -d /sys/bus/platform/devices/yogabook-x90-audio ] || return 1
+    # X90 needs its platform driver. The X91 kernel already describes the codec.
+    if [ ! -d /sys/bus/platform/devices/yogabook-x90-audio ]; then
+        IFS= read -r product < /sys/class/dmi/id/product_name || return 1
+        case "$product" in 'Lenovo YB1-X91F'|'Lenovo YB1-X91L') ;; *) return 1 ;; esac
+    fi
     for dir in /proc/asound/card[0-9]*; do
         [ -r "$dir/id" ] && read -r id < "$dir/id" || continue
         [ "$id" = chtrt5677 ] || continue
