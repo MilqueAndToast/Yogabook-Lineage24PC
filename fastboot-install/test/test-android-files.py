@@ -1,0 +1,46 @@
+"""Patch the checked-in inputs as a dry run, using a fixture for the ISO-only media profiles."""
+import shutil
+import subprocess
+import sys
+import tempfile
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+here = Path(__file__).resolve().parents[1]
+tree = here.parent / 'upstream_device_tree'
+vendor = here.parent / 'overlays/system/vendor'
+with tempfile.TemporaryDirectory() as tmp:
+    src, out = Path(tmp) / 'vendor', Path(tmp) / 'patched'
+    (src / 'etc').mkdir(parents=True)
+    (src / 'bin').mkdir()
+    for name in ('pc-audio.sh', 'yogabook_audio_init.sh'):
+        shutil.copy(vendor / 'bin' / name, src / 'bin')
+    policy = 'etc/primary_audio_policy_configuration.xml'
+    shutil.copy(tree / 'audio' / Path(policy).name, src / policy)
+    shutil.copy(tree / 'camera/external_camera_config.xml', src / 'etc')
+    (src / 'etc/media_profiles_V1_0.xml').write_text(''.join(
+        f'''    <CamcorderProfiles cameraId="{num}">
+        <EncoderProfile quality="480p" fileFormat="mp4" duration="60">
+            <Video codec="h264" bitRate="2500000" width="640" height="480" frameRate="30" />
+            <Audio codec="aac" bitRate="128000" sampleRate="48000" channels="2" />
+        </EncoderProfile>
+    </CamcorderProfiles>
+''' for num in (100, 101)))
+    subprocess.run([sys.executable, here / 'fixes/patch_android_files.py', src, out], check=True)
+    for script in (out / 'bin').iterdir():
+        subprocess.run(['sh', '-n', script], check=True)
+    audio = (out / 'bin/pc-audio.sh').read_text()
+    assert audio.index('yogabook-audio-load.sh') < audio.index('# Pre-load Yoga Book')
+    assert 'yogabook-jack.sh --once' in (out / 'bin/yogabook_audio_init.sh').read_text()
+    module = ET.parse(out / policy)
+    assert module.findtext('defaultOutputDevice') == 'Speaker'
+    ports = {p.get('tagName'): p.get('type') for p in module.findall('devicePorts/devicePort')}
+    routes = {r.get('sink'): r.get('sources') for r in module.findall('routes/route')}
+    for name in ('Wired Headphone', 'Wired Headset'):
+        assert ports[name] == 'AUDIO_DEVICE_OUT_' + name.upper().replace(' ', '_')
+        assert routes[name] == routes['Speaker']
+    assert ports['Headset Mic'] == 'AUDIO_DEVICE_IN_WIRED_HEADSET'
+    for name in ('primary input', 'mmap_no_irq_in'):
+        assert routes[name] == 'Built-In Mic,Headset Mic'
+    assert 'Wired Headset' not in [e.text for e in module.findall('attachedDevices/item')]
+print('Vendor file checks passed')

@@ -30,3 +30,21 @@ def profile(name, rate, w, h): return sd.replace('480p', name).replace('2500000'
 hd = profile('720p', '5000000', 1280, 720); fhd = profile('1080p', '10000000', 1920, 1080)
 head = '    <CamcorderProfiles cameraId="%s">\n' + sd
 edit('etc/media_profiles_V1_0.xml', (head % 100, head % 100 + hd), (head % 101, head % 101 + hd + fhd))
+
+# Keep the speaker as the default. A wired accessory is only present when plugged in.
+edit('etc/primary_audio_policy_configuration.xml',
+     ('</devicePorts>', '''    <devicePort tagName="Wired Headphone" type="AUDIO_DEVICE_OUT_WIRED_HEADPHONE" role="sink"/>
+        <devicePort tagName="Wired Headset" type="AUDIO_DEVICE_OUT_WIRED_HEADSET" role="sink"/>
+        <devicePort tagName="Headset Mic" type="AUDIO_DEVICE_IN_WIRED_HEADSET" role="source"/>
+    </devicePorts>'''),
+     ('</routes>', '''    <route type="mix" sink="Wired Headphone" sources="primary output,compressed_offload,mmap_no_irq_out"/>
+        <route type="mix" sink="Wired Headset" sources="primary output,compressed_offload,mmap_no_irq_out"/>
+    </routes>'''),
+     *((f'sink="{port}"\n               sources="Built-In Mic"',
+        f'sink="{port}"\n               sources="Built-In Mic,Headset Mic"')
+       for port in ('primary input', 'mmap_no_irq_in')))
+
+# Restore an already inserted headset each time the original mixer setup resets the switches.
+ready = 'log_kmsg "Audio hardware successfully configured'
+edit('bin/yogabook_audio_init.sh',
+     (ready, '/system/bin/sh /vendor/bin/yogabook-jack.sh --once || true\n' + ready))

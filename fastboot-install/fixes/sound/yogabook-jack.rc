@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+# pc-audio.sh can renumber the card and run mixer initialization twice during boot.
+service yogabook_jack /system/bin/sh /vendor/bin/yogabook-jack.sh
+    user root
+    group root audio
+    disabled
+    oneshot
+    seclabel u:r:init:s0
+
+on property:sys.boot_completed=1
+    start yogabook_jack
