@@ -79,6 +79,19 @@ def add_file(src, dest, label, mode):
     os.setxattr(dest, 'security.selinux', f'u:object_r:{label}:s0\0'.encode())
 
 
+def services(vendor, drivers):
+    here = Path(__file__).resolve().parent
+    for name in ['owner', 'fold'] + (['thermal'] if drivers else []):
+        folder = KIT / 'fixes' / name
+        script = f'yogabook-{name}.sh'
+        rc = f'yogabook-{name}.rc'
+        add_file((here if name == 'fold' else folder) / script,
+                 vendor / 'bin' / script, 'vendor_file', 0o755)
+        add_file(folder / rc, vendor / 'etc/init' / rc, 'vendor_configs_file', 0o644)
+    add_file(KIT / 'test/check-hardware.sh', vendor / 'bin/yogabook-check',
+             'vendor_file', 0o755)
+
+
 def peripherals(vendor):
     fixes = KIT / 'fixes'
     subprocess.run([sys.executable, '-I', fixes / 'patch_android_files.py',
@@ -98,6 +111,7 @@ if __name__ == '__main__':
     parser = argparse.ArgumentParser()
     parser.add_argument('model', choices=('X91F', 'X91L'))
     parser.add_argument('mount', type=Path)
+    parser.add_argument('--drivers', action='store_true')
     args = parser.parse_args()
     if not args.mount.is_mount() or args.mount.resolve() == Path('/'):
         sys.exit('expected a separately mounted system image')
@@ -105,3 +119,4 @@ if __name__ == '__main__':
     live_defaults(system)
     configure_radio(args.model, system)
     peripherals(system / 'vendor')
+    services(system / 'vendor', args.drivers)

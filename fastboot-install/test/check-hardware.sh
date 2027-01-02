@@ -26,7 +26,12 @@ property() {
     report "$1" "$value"
 }
 
-echo 'YB1-X90F baseline (unknown includes denied access)'
+model=$(getprop ro.boot.yogabook.model)
+case "$model" in
+    X91F|X91L) ;;
+    *) model=X90F ;;
+esac
+echo "YB1-$model baseline (unknown includes denied access)"
 property sys.boot_completed
 property init.svc.surfaceflinger
 property init.svc.cameraserver
@@ -36,7 +41,7 @@ presence 'DRM render node' /dev/dri/renderD128
 
 echo 'Audio and jack routing'
 audio=/sys/bus/platform/devices/yogabook-x90-audio
-presence 'X90 audio' "$audio"
+if [ "$model" = X90F ]; then presence 'X90 audio' "$audio"; fi
 property init.svc.audioserver
 property init.svc.yogabook_jack
 # Match the jack listener if ALSA renumbered the card. Otherwise probe card 0.
@@ -54,40 +59,57 @@ for control in 'Headphone Jack' 'Headset Mic Jack' 'Speaker Switch' 'Headphone S
     report "$control" "$state"
 done
 
-echo 'DRV2604L calibration'
-mode=unknown
-if read -r value < /sys/module/yogabook_x90_audio/parameters/calibrate; then
-    case "$value" in Y) mode=calibration ;; N) mode=restore ;; esac
-fi
-report 'Vibration mode' "$mode"
-presence 'Right driver' /sys/bus/i2c/devices/i2c-drv2604l.0/driver
-presence 'Left driver' /sys/bus/i2c/devices/i2c-drv2604l.1/driver
-cache=/data/vendor/yogabook/vibrator-cal
-byte='0x[0-9a-f][0-9a-f]'
-motor="$byte,$byte,$byte,$byte,$byte,$byte,$byte"
-pair() {
-    IFS= read -r record < "$1" || return 1
-    case "$record" in
-        $motor" "$motor) printf '%s' "$record" ;;
-        *) return 1 ;;
-    esac
-}
-live=$(pair "$audio/vibrator_cal")
-if [ -n "$live" ]; then
-    report 'Right and left readback' valid
+if [ "$model" != X90F ]; then
+    echo 'X91 fold, haptics and cameras'
+    presence 'Keyboard backlight' /sys/class/leds/ybwmi::kbd_backlight
+    for device in GDIX1001:00 WCOM0019:00 DRV2604:00 DRV2604:01; do
+        presence "$device driver" "/sys/bus/i2c/devices/i2c-$device/driver"
+    done
+    presence 'Right motor link' /dev/right_vibrator
+    presence 'Left motor link' /dev/left_vibrator
+    presence 'AtomISP' /sys/module/atomisp
+    presence 'Front sensor' /sys/module/ov2740
+    presence 'Rear sensor' /sys/module/ov8858
+    presence 'i965 video' /vendor/lib64/i965_drv_video.so
+    property init.svc.yogabook_halo
+    property ro.boot.pc.live
+    property ro.boot.yogabook.modem
 else
-    report 'Right and left readback' 'unavailable or invalid'
-fi
-if [ ! -r "$cache" ] || [ ! -f "$cache" ] || [ -L "$cache" ]; then
-    report 'Saved pair' 'missing or inaccessible'
-elif [ "$(stat -c %s "$cache")" != 70 ] || ! saved=$(pair "$cache"); then
-    report 'Saved pair' 'invalid or unreadable'
-elif [ -z "$live" ]; then
-    report 'Saved pair' 'valid, comparison unavailable'
-elif [ "$live" = "$saved" ]; then
-    report 'Saved pair' 'matches readback'
-else
-    report 'Saved pair' 'differs from readback'
+    echo 'DRV2604L calibration'
+    mode=unknown
+    if read -r value < /sys/module/yogabook_x90_audio/parameters/calibrate; then
+        case "$value" in Y) mode=calibration ;; N) mode=restore ;; esac
+    fi
+    report 'Vibration mode' "$mode"
+    presence 'Right driver' /sys/bus/i2c/devices/i2c-drv2604l.0/driver
+    presence 'Left driver' /sys/bus/i2c/devices/i2c-drv2604l.1/driver
+    cache=/data/vendor/yogabook/vibrator-cal
+    byte='0x[0-9a-f][0-9a-f]'
+    motor="$byte,$byte,$byte,$byte,$byte,$byte,$byte"
+    pair() {
+        IFS= read -r record < "$1" || return 1
+        case "$record" in
+            $motor" "$motor) printf '%s' "$record" ;;
+            *) return 1 ;;
+        esac
+    }
+    live=$(pair "$audio/vibrator_cal")
+    if [ -n "$live" ]; then
+        report 'Right and left readback' valid
+    else
+        report 'Right and left readback' 'unavailable or invalid'
+    fi
+    if [ ! -r "$cache" ] || [ ! -f "$cache" ] || [ -L "$cache" ]; then
+        report 'Saved pair' 'missing or inaccessible'
+    elif [ "$(stat -c %s "$cache")" != 70 ] || ! saved=$(pair "$cache"); then
+        report 'Saved pair' 'invalid or unreadable'
+    elif [ -z "$live" ]; then
+        report 'Saved pair' 'valid, comparison unavailable'
+    elif [ "$live" = "$saved" ]; then
+        report 'Saved pair' 'matches readback'
+    else
+        report 'Saved pair' 'differs from readback'
+    fi
 fi
 
 echo 'Thermal (some drivers are optional or built in)'
@@ -116,7 +138,11 @@ for lib in lib lib64; do
     presence "$lib Intel driver" "/vendor/$lib/hw/vulkan.intel.so"
 done
 
-echo 'Wi-Fi only (expect no LTE declarations, overlays, services or wait)'
+if [ "$model" = X91L ]; then
+    echo 'LTE (expect a radio and an opt-in data daemon)'
+else
+    echo 'Wi-Fi only (expect no LTE declarations, overlays, services or wait)'
+fi
 presence 'Radio init' /vendor/etc/init/android.hardware.radio.xmm7260.rc
 presence 'Modem init' /vendor/etc/init/pc-modemd.rc
 presence 'Radio VINTF' /vendor/etc/vintf/manifest/android.hardware.radio.xmm7260.xml
