@@ -6,13 +6,27 @@ import glob, os, struct, sys
 src, raw, out = sys.argv[1:4]
 LIMIT = 200 << 20; MAXSKIP = 1 << 30
 H = '<IHHHHIIII'; C = '<HHII'
-f = open(src, 'rb'); _, _, _, hs, cs, bs, blocks, n, _ = struct.unpack(H, f.read(28))
+def read_chunk(stream, count):
+    block = stream.read(count)
+    if len(block) != count:
+        sys.exit('truncated sparse data')
+    return block
+
+f = open(src, 'rb'); magic, major, minor, hs, cs, bs, blocks, n, _ = struct.unpack(H, f.read(28))
+if (magic, major, minor, hs, cs) != (0xED26FF3A, 1, 0, 28, 12) or not bs or LIMIT % bs or MAXSKIP % bs:
+    sys.exit('unsupported sparse header')
+if not blocks or blocks * bs != os.path.getsize(raw):
+    sys.exit('wrong expanded size')
 data = []; pos = 0                                    # (destination, file offset, length)
 for i in range(n):
     t, _, cnt, tot = struct.unpack(C, f.read(12))
+    if not cnt or tot != cs + (cnt * bs if t == 0xCAC1 else 0):
+        sys.exit('invalid sparse chunk size')
     if t == 0xCAC1: data.append((pos, f.tell(), cnt * bs))
     elif t != 0xCAC3: sys.exit(f'unexpected chunk {t:#x}')
     f.seek(tot - cs, 1); pos += cnt * bs
+if not data or pos != blocks * bs or f.tell() != os.path.getsize(src):
+    sys.exit('incomplete or trailing sparse data')
 total = pos
 pieces = [[]]; room = LIMIT
 for d, o, l in data:
@@ -34,7 +48,7 @@ for i, p in enumerate(pieces, 1):
             w.write(struct.pack(C, t, 0, l // bs, 12 + (l if o is not None else 0)))
             if o is not None:
                 f.seek(o); left = l
-                while left: b = f.read(min(left, 8 << 20)); w.write(b); left -= len(b)
+                while left: b = read_chunk(f, min(left, 8 << 20)); w.write(b); left -= len(b)
 
 files = sorted(glob.glob(out + '/part-*.simg')); r = open(raw, 'rb'); bad = 0; cover = []
 for name in files:
@@ -44,7 +58,7 @@ for name in files:
         if t == 0xCAC3: at += l & 0xFFFFFFFF; continue
         left = l; r.seek(at); same = True
         while left:
-            x = g.read(min(left, 8 << 20)); same &= (r.read(len(x)) == x); left -= len(x)
+            x = read_chunk(g, min(left, 8 << 20)); same &= (r.read(len(x)) == x); left -= len(x)
         cover.append((at, at + l)); at += l; bad += not same
     bad += at != total
 want = sum(l for _, _, l in data); got = sum(b - a for a, b in cover); cover.sort()
