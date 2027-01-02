@@ -1,6 +1,7 @@
 #!/bin/busybox sh
 # Runs just before Android starts. Puts the Yoga Book touch settings and the patched keyboard program into Android's
-# system image if they are not there yet, then starts Android as usual. If anything fails, Android still starts unchanged.
+# system image if they are not there yet, then starts Android as usual. Errors are logged before starting Android.
+. /wifi-only.sh
 B=/bin/busybox; F=/yogafix-files; M=/yf
 $B mkdir -p /proc /dev $M/p $M/s
 $B mount -t proc proc /proc; $B mount -t devtmpfs devtmpfs /dev
@@ -14,10 +15,11 @@ fix() {
   if [ -f $img ] && $B mount -t ext4 -o ro,loop $img $M/s; then
     v=$M/s/system/vendor; todo=
     for f in $(cd $F && $B find . -type f); do $B cmp -s $F/$f $v/$f || todo="$todo $f"; done
-    if [ -z "$todo" ]; then say "already in place"; $B umount $M/s
+    if [ -z "$todo" ] && ! wifi_only "$M/s/system" pending; then say "already in place"; $B umount $M/s
     else
       $B umount $M/s
       if $B mount -t ext4 -o rw,loop $img $M/s; then
+        wifi_only "$M/s/system" apply || say "FAILED Wi-Fi-only cleanup"
         for f in $todo; do
           # existing files are rewritten in place, so owner, mode and security label stay as they were
           c=vendor_configs_file; m=644; case $f in *bin/*) c=vendor_file; m=755;; *lib/*|*lib64/*) c=vendor_file;; esac

@@ -11,7 +11,7 @@ trap 'umount "$o/system" 2>/dev/null || true; umount "$o/iso" 2>/dev/null || tru
 mount -o loop,ro "$3" "$o/iso"; mount -o loop,ro "$o/iso/lineage/system.img" "$o/system"
 busybox sh -n "$here/startup/yogafix"
 mkdir -p "$f/usr/idc" "$f/bin" "$f/etc/init" "$f/lib/modules" "$f/lib64"
-cp "$here/startup/yogafix" "$w/"; gcc -Os -static -s -o "$w/setctx" "$here/startup/setctx.c"
+cp "$here/startup/yogafix" "$here/startup/wifi-only.sh" "$w/"; gcc -Os -static -s -o "$w/setctx" "$here/startup/setctx.c"
 gcc -Os -static -s -o "$w/camtable" "$here/fixes/camera/camtable.c"; chmod 755 "$w" "$w/yogafix" "$w/setctx" "$w/camtable"
 cp "$here"/fixes/*.idc "$f/usr/idc/"; for s in "$here"/fixes/*.sh "$here"/fixes/*/*.sh; do sh -n "$s"; cp "$s" "$f/bin/"; done; cp "$here"/fixes/*.rc "$here"/fixes/*/*.rc "$f/etc/init/"
 python3 -I "$here/fixes/patch_android_files.py" "$o/system/system/vendor" "$f"; sh -n "$f/bin/pc-audio.sh"

@@ -1,13 +1,23 @@
 # Adapt the build's own files for the YB1-X90F.
-# usage: patch_android_files.py VENDOR_DIR OUT_DIR
+# usage: patch_android_files.py [--wifi-only] VENDOR_DIR OUT_DIR
 import os, sys
 from copy import deepcopy
 import xml.etree.ElementTree as ET
-src, out = sys.argv[1:]
+wifi_only = sys.argv[1] == '--wifi-only'
+src, out = sys.argv[-2:]
 def edit(name, *changes):
     t = open(f'{src}/{name}').read()
     for old, new in changes: assert t.count(old) == 1, (name, old); t = t.replace(old, new)
     os.makedirs(os.path.dirname(f'{out}/{name}'), exist_ok=True); open(f'{out}/{name}', 'w').write(t)
+
+# This fastboot kit targets the Wi-Fi X90F only. Leave the shared ISO unchanged.
+bringup = 'bin/yogabook-fixes.sh'
+script = open(f'{src}/{bringup}').read()
+start = script.index('# Keep xHCI (0000:00:14.0) awake for XMM7260')
+end = script.index('log "Yoga Book post-boot bringup completed."', start)
+edit(bringup, (script[start:end], ''))
+if wifi_only:
+    sys.exit(0)
 
 # load the sound and vibration driver before anything touches the pins it needs
 mark = '# Pre-load Yoga Book SST & RT5677 audio modules'

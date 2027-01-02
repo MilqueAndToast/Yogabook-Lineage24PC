@@ -13,7 +13,7 @@ with tempfile.TemporaryDirectory() as tmp:
     src, out = Path(tmp) / 'vendor', Path(tmp) / 'patched'
     (src / 'etc').mkdir(parents=True)
     (src / 'bin').mkdir()
-    for name in ('pc-audio.sh', 'yogabook_audio_init.sh'):
+    for name in ('pc-audio.sh', 'yogabook_audio_init.sh', 'yogabook-fixes.sh'):
         shutil.copy(vendor / 'bin' / name, src / 'bin')
     policy = 'etc/primary_audio_policy_configuration.xml'
     shutil.copy(tree / 'audio' / Path(policy).name, src / policy)
@@ -29,6 +29,9 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([sys.executable, here / 'fixes/patch_android_files.py', src, out], check=True)
     for script in (out / 'bin').iterdir():
         subprocess.run(['sh', '-n', script], check=True)
+    bringup = (out / 'bin/yogabook-fixes.sh').read_text()
+    assert 'cdc-wdm' not in bringup and '00:14.0/power/control' not in bringup
+    assert 'cmd wifi' in bringup and 'bringup completed' in bringup
     audio = (out / 'bin/pc-audio.sh').read_text()
     assert audio.index('yogabook-audio-load.sh') < audio.index('# Pre-load Yoga Book')
     assert 'yogabook-jack.sh --once' in (out / 'bin/yogabook_audio_init.sh').read_text()

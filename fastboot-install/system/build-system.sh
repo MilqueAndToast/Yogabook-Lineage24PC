@@ -2,6 +2,7 @@
 # Copy the project's system.img and add the touchscreen and backlight drivers and the adb safety changes to the copy.
 # usage: build-system.sh ISO MODULE_DIR OUT.img [ADBKEY_PUB]
 set -euo pipefail
+here=$(cd "$(dirname "$0")/.." && pwd)
 mods=$2; img=$3; key=${4:-}; w=$(mktemp -d); mkdir "$w/iso" "$w/new"
 trap 'umount "$w/new" 2>/dev/null || true; umount "$w/iso" 2>/dev/null || true; rmdir "$w/new" "$w/iso" "$w"' EXIT
 mount -o loop,ro "$1" "$w/iso"
@@ -38,6 +39,12 @@ open(yoga, 'w').write(t)
 EOF
 rm -f "$V/bin/yogabook-erase-emmc.sh"
 if grep -rnE '^[^#]*5555' "$V/etc/init" "$S/etc/init" "$S/system_ext/etc/init"; then echo "network adb is still set up somewhere"; exit 1; fi
+
+# The X90F has no mobile modem. Keep init, HAL declarations and features in sync.
+. "$here/startup/wifi-only.sh"
+B= wifi_only "$S" apply
+python3 -I "$here/fixes/patch_android_files.py" --wifi-only "$V" "$V"
+sh -n "$V/bin/yogabook-fixes.sh"
 
 # 4. your PC's key. Only the key itself is copied, not the user and computer name behind it.
 [ "$(readlink "$w/new/adb_keys")" = /product/etc/security/adb_keys ]
