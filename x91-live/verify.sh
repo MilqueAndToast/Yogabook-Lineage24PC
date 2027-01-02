@@ -67,3 +67,27 @@ case "$model" in
         [ -x "$v/bin/pc-modemd" ] && [ -x "$v/bin/hw/android.hardware.radio-service.xmm7260" ] || fail 'missing modem components' ;;
     *) fail 'unknown model' ;;
 esac
+
+for name in owner fold; do
+    test -x "$v/bin/yogabook-$name.sh"
+    sh -n "$v/bin/yogabook-$name.sh"
+    grep -q "^service yogabook_$name " "$v/etc/init/yogabook-$name.rc"
+done
+cmp "$here/../fastboot-install/test/check-hardware.sh" "$v/bin/yogabook-check"
+for path in lib/modules/{yogabook-x90-audio,hideep,dwc3-pci}.ko bin/{yogabook-audio-load,yogabook-cam,yogabook-usb}.sh; do
+    [ ! -e "$v/$path" ] || fail "X90 component $path"
+done
+if [[ -n ${3:-} ]]; then
+    cmp camera.so "$v/lib64/libcamera_atomisp_shim.so"
+    grep -q 'width="3200" height="2400"' "$v/etc/external_camera_config.xml"
+    grep -q 'quality="1080p"' "$v/etc/media_profiles_V1_0.xml"
+    cmp "$here/../fastboot-install/fixes/thermal/yogabook-thermal.sh" "$v/bin/yogabook-thermal.sh"
+    test -s "$v/etc/init/yogabook-thermal.rc"
+    for path in lib{,64}/hw/vulkan.pc.so lib64/i965_drv_video.so $(awk '/^load / {for(i=2;i<=NF;i++) print "lib/modules/" $i ".ko"}' "$v/bin/yogabook-thermal.sh"); do
+        cpio --quiet -i --to-stdout "yogafix-files/$path" < drivers.cpio | cmp - "$v/$path"
+    done
+else
+    [ ! -e "$v/etc/init/yogabook-thermal.rc" ]
+fi
+bash "$here/check-entries.sh" "$model" "$PWD/image" image/boot/grub/{grub,loopback}.cfg \
+    image/EFI/BOOT/refind.conf image/lineage/refind_linux.conf

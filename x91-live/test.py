@@ -5,8 +5,9 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
-from configure import KIT, MODEM, RADIO, SIM_READY, configure_radio, live_defaults
+from configure import KIT, MODEM, RADIO, SIM_READY, configure_radio, live_defaults, services
 from menus import write_menus
 
 HERE = Path(__file__).resolve().parent
@@ -17,9 +18,9 @@ RADIO_FILES = [MODEM, RADIO, 'etc/vintf/manifest/android.hardware.radio.xmm7260.
                'etc/permissions/android.hardware.telephony.data.xml']
 
 
-def accepted(model, product, cmdline, shell=('sh',)):
-    return subprocess.run([*shell, '-c', GUARD + '\nmodel=$1; product=$2; cmdline=$3; check_live',
-                           'guard', model, product, cmdline]).returncode == 0
+def accepted(model, product, cmdline, shell=('sh',), install_id=''):
+    return subprocess.run([*shell, '-c', GUARD + '\nmodel=$1; product=$2; cmdline=$3; install_id=$4; check_live',
+                           'guard', model, product, cmdline, install_id]).returncode == 0
 
 
 class Profiles(unittest.TestCase):
@@ -39,7 +40,7 @@ class Profiles(unittest.TestCase):
                 menu = (image / name).read_text()
                 self.assertNotRegex(menu, r'(?i)erase|persist|adb|X90|'+other)
                 commands = re.findall(r'androidboot.hardware=[^"\n]+', menu)
-                self.assertEqual(len(commands), 4 if model == 'X91L' else 3)
+                self.assertEqual(len(commands), 5 if model == 'X91L' else 4)
                 self.assertNotIn('yogabook.modem', commands[0])
                 self.assertEqual(menu.count('androidboot.yogabook.modem=1'), int(model == 'X91L'))
                 for args in commands:
@@ -52,6 +53,57 @@ class Profiles(unittest.TestCase):
                 self.assertFalse(accepted(model, product, args + ' ' + bad))
             for required in ('pc.live=1', 'pc.src=lineage', f'pc.id={model}-live'):
                 self.assertFalse(accepted(model, product, args.replace(' '+required, '')))
+
+    def test_portable(self):
+        for model in ('X91F', 'X91L'):
+            product = 'Lenovo YB1-' + model
+            marker = model + '-' + 'a' * 32
+            image = self.root / model
+            write_menus(model, image, marker)
+            menu = (image / 'EFI/BOOT/refind.conf').read_text()
+            self.assertNotRegex(menu, 'volume |GRUB|LINEAGE_PC|erase|adb')
+            commands = re.findall(r'androidboot.hardware=[^"\n]+', menu)
+            self.assertIn(' pc.live=0 ', commands[0])
+            self.assertEqual(sum(' pc.live=1 ' in cmd for cmd in commands), 1)
+            self.assertNotIn('yogabook.modem', commands[0])
+            for cmd in commands:
+                self.assertTrue(accepted(model, product, cmd, install_id=marker))
+                self.assertFalse(accepted(model, product, cmd))
+                self.assertFalse(accepted(model, product, cmd, install_id=model + '-' + 'b'*32))
+                self.assertFalse(accepted(model, product, cmd + ' pc.id=live', install_id=marker))
+                self.assertFalse(accepted(model, product, cmd + ' pc.live=0', install_id=marker))
+                self.assertFalse(accepted(model, product, cmd + ' pc.erase_install_emmc=1', install_id=marker))
+            self.assertTrue(all('initcall_blacklist=' in cmd for cmd in commands[:-1]))
+            self.assertNotIn('initcall_blacklist=', commands[-1])
+            if model == 'X91F':
+                self.assertFalse(accepted(model, product, commands[0] + ' androidboot.yogabook.modem=1',
+                                          install_id=marker))
+            with self.assertRaises(ValueError):
+                write_menus(model, image, model + '-live')
+
+    def test_services(self):
+        for drivers in (False, True):
+            vendor = self.root / str(drivers)
+            (vendor / 'bin').mkdir(parents=True)
+            (vendor / 'etc/init').mkdir(parents=True)
+            with patch('configure.os.chown'), patch('configure.os.setxattr'):
+                services(vendor, drivers)
+                with self.assertRaises(ValueError):
+                    services(vendor, drivers)
+            for name in ('owner', 'fold', 'thermal'):
+                for path in (f'bin/yogabook-{name}.sh', f'etc/init/yogabook-{name}.rc'):
+                    self.assertEqual((vendor / path).is_file(), drivers or name != 'thermal')
+            self.assertEqual((vendor / 'bin/yogabook-fold.sh').read_bytes(),
+                             (HERE / 'yogabook-fold.sh').read_bytes())
+            self.assertTrue((vendor / 'bin/yogabook-check').stat().st_mode & 0o111)
+
+    def test_builder_refuses_invalid_inputs(self):
+        out = self.root / 'out'
+        for args in (['X90F', __file__, out], ['X91F', __file__, out, self.root],
+                     ['X91L', __file__, out, self.root, '--erase']):
+            result = subprocess.run(['bash', HERE / 'build.sh', *args], capture_output=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(out.exists())
 
     def test_unknown(self):
         with self.assertRaises(ValueError):

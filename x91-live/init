@@ -8,25 +8,40 @@ stop() {
 check_live() {
     case "$model" in X91F|X91L) ;; *) return 1 ;; esac
     [ "$product" = "Lenovo YB1-$model" ] || return 1
-    live= id= src=
+    marker=$model-live
+    if [ -n "$install_id" ]; then
+        token=${install_id#"$model"-}
+        case "$token" in *[!a-f0-9]*) return 1 ;; esac
+        [ "${#token}" = 32 ] && [ "$install_id" = "$model-$token" ] || return 1
+        marker=$install_id
+    fi
+    live= android= id= src= profile= modem=
     set -f
     for word in $cmdline; do
         case "$word" in
-            pc.live=1) live=1 ;;
-            pc.id="$model-live") id=1 ;;
-            pc.src=lineage) src=1 ;;
-            pc.*|androidboot.pc.adb=*) return 1 ;;
+            pc.live=1|pc.live=0) [ -z "$live" ] || return 1; live=${word#*=} ;;
+            androidboot.pc.live=1|androidboot.pc.live=0) [ -z "$android" ] || return 1; android=${word#*=} ;;
+            pc.id="$marker") [ -z "$id" ] || return 1; id=1 ;;
+            pc.src=lineage) [ -z "$src" ] || return 1; src=1 ;;
+            androidboot.yogabook.model="$model") [ -z "$profile" ] || return 1; profile=1 ;;
+            androidboot.yogabook.modem=1) [ "$model" = X91L ] && [ -z "$modem" ] || return 1; modem=1 ;;
+            pc.*|androidboot.pc.*|androidboot.yogabook.*) return 1 ;;
         esac
     done
-    [ "$live$id$src" = 111 ]
+    [ "$id$src$profile" = 111 ] && [ "$live" = "$android" ] || return 1
+    [ "$live" = 1 ] || { [ -n "$install_id" ] && [ "$live" = 0 ]; }
 }
 
 B=/bin/busybox
 $B mkdir -p /proc /sys || stop "Cannot prepare early boot"
 $B mount -t proc proc /proc && $B mount -t sysfs sysfs /sys || stop "Cannot read hardware"
 IFS= read -r model < /x91-model || stop "Missing image profile"
+install_id=
+if [ -e /x91-install ]; then
+    IFS= read -r install_id < /x91-install && [ -n "$install_id" ] || stop "Missing installation ID"
+fi
 IFS= read -r product < /sys/class/dmi/id/product_name || stop "Unknown tablet"
 IFS= read -r cmdline < /proc/cmdline || stop "Missing boot options"
-check_live || stop "Expected YB1-$model and its live USB options"
+check_live || stop "Expected YB1-$model and its boot options"
 $B umount /sys && $B umount /proc || stop "Cannot hand off to pc-init"
 exec /pc-init

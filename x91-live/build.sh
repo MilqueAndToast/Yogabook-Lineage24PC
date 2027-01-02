@@ -1,9 +1,15 @@
 #!/usr/bin/env bash
-# Build one live USB ISO from an unmodified iso-build-32. Never write a device.
+# Build a live USB ISO and optionally a portable installation from an unmodified iso-build-32. Never write a device.
 set -euo pipefail
 fail() { echo "X91 live: $*" >&2; exit 1; }
 case ${1:-} in X91F|X91L) model=$1 ;; *) fail 'expected X91F or X91L' ;; esac
-[ "$#" = 3 ] || fail 'usage: build.sh MODEL SOURCE.iso NEW_OUTPUT_DIRECTORY'
+[[ $# -ge 3 && $# -le 5 ]] || fail 'usage: build.sh MODEL SOURCE.iso NEW_OUTPUT_DIRECTORY [KIT_DIR [--portable]]'
+kit=
+if (( $# >= 4 )); then
+    kit=$(realpath "$4")
+    [[ -d $kit && -f $kit/bootloader2.img && -f $kit/SHA256SUMS.txt ]] || fail 'missing local kit'
+fi
+[[ $# -lt 5 || $5 = --portable ]] || fail 'expected --portable'
 [ "$(id -u)" = 0 ] || fail 'run as root to mount the filesystem images'
 here=$(cd "$(dirname "$0")" && pwd)
 source_iso=$(realpath "$2")
@@ -18,7 +24,7 @@ cd "$work"
 mkdir base system image initrd tree
 cleanup() {
     cd "$out"
-    for dir in system image base; do
+    for dir in portable/mounted system image base; do
         if mountpoint -q "$work/$dir"; then
             umount "$work/$dir" || { echo "Unmount $work/$dir before removing $work" >&2; return 1; }
         fi
@@ -47,7 +53,12 @@ mcopy -o -i tree/efi.img tree/EFI/BOOT/refind.conf ::/EFI/BOOT/refind.conf
 cp --sparse=always base/lineage/system.img tree/lineage/system.img
 chmod 0644 tree/lineage/system.img
 mount -o loop,rw tree/lineage/system.img system
-python3 -I "$here/configure.py" "$model" system
+if [[ -n $kit ]]; then
+    bash "$here/drivers.sh" "$kit"
+    python3 -I "$here/configure.py" "$model" system --drivers
+else
+    python3 -I "$here/configure.py" "$model" system
+fi
 umount system
 e2fsck -fn tree/lineage/system.img
 
@@ -57,9 +68,13 @@ xorriso -abort_on FAILURE -indev "$source_iso" -outdev "$name" \
     -rm /lineage/install-live.id -- -map tree / -boot_image any replay
 mount -o loop,ro "$name" image
 mount -o loop,ro,noload image/lineage/system.img system
-bash "$here/verify.sh" "$model" "$work"
+bash "$here/verify.sh" "$model" "$work" "$kit"
 umount system
 umount image
+if [[ ${5:-} = --portable ]]; then
+    bash "$here/portable.sh" "$model"
+    mv portable/*.img portable/*.img.sha256 "$out/"
+fi
 umount base
 sha256sum "$name" > "$name.sha256"
 mv "$name" "$name.sha256" "$out/"
