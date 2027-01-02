@@ -1,0 +1,6 @@
+service yogabook_thermal /system/bin/sh /vendor/bin/yogabook-thermal.sh
+    class core
+    user root
+    group root
+    oneshot
+    seclabel u:r:init:s0

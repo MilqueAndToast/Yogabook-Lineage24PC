@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the drivers the project's kernel lacks: hideep (touchscreen), lp855x_bl (backlight), dwc3 and dwc3-pci (the
-# tablet's USB device port), yogabook-x90-audio (sound and key vibration), and the camera drivers changed for the X90F.
+# tablet's USB device port), yogabook-x90-audio (sound and key vibration), the X90F camera drivers and thermal management.
 # usage: build-modules.sh KERNEL_SOURCE CONFIG SYMVERS RELEASE PROJECT_MODULES.tar.xz OUT_DIR
 #   KERNEL_SOURCE  Linux 7.4-rc3 source tree; it is configured here
 #   CONFIG, SYMVERS  from tools/kernelinfo.py
@@ -50,12 +50,34 @@ make -s "$j" KERNELRELEASE="$rel" M="$w/snd" modules
 make -s "$j" KERNELRELEASE="$rel" M="$w/cam/sens" modules
 make -s "$j" KERNELRELEASE="$rel" M="$w/cam/isp" KBUILD_EXTRA_SYMBOLS="$w/cam/sens/Module.symvers" modules
 cp "$w/snd/yogabook-x90-audio.ko" "$w"/cam/sens/*.ko "$w/cam/isp/atomisp.ko" "$out/"
+# The ISO skips the thermal and watchdog trees. Build the missing modules together
+# so modpost can resolve the dependencies between the Intel, ACPI and watchdog drivers.
+t=$w/thermal
+mkdir "$t"
+cp -r drivers/thermal/intel/int340x_thermal "$t/"
+cp drivers/thermal/intel/{*.h,intel_powerclamp.c,x86_pkg_temp_thermal.c,intel_soc_dts_*.c} "$t/"
+cp drivers/watchdog/{watchdog*.h,watchdog_core.c,watchdog_dev.c,watchdog*pretimeout.c,pretimeout_noop.c,iTCO_wdt.c} "$t/"
+cp drivers/mfd/intel_pmc_bxt.c drivers/powercap/intel_rapl_common.c "$t/"
+cat > "$t/Makefile" <<'E'
+obj-m := intel_soc_dts_iosf.o intel_soc_dts_thermal.o x86_pkg_temp_thermal.o intel_powerclamp.o
+obj-m += intel_rapl_common.o intel_pmc_bxt.o int340x_thermal/ iTCO_wdt.o
+E
+grep -E '^(watchdog-|obj-.*CONFIG_WATCHDOG_(CORE|PRETIMEOUT_GOV_NOOP)\))' drivers/watchdog/Makefile >> "$t/Makefile"
+make -s "$j" KERNELRELEASE="$rel" M="$t" modules
+# Use the same ordered set at build, packaging and boot.
+thermal=$(sed -n 's/^load //p' "$here/fixes/thermal/yogabook-thermal.sh")
+for m in $thermal; do
+  file=$t/$m.ko
+  [ -f "$file" ] || file=$t/int340x_thermal/$m.ko
+  cp "$file" "$out/"
+done
+
 # atomisp also uses atomisp_gmin_platform, which stays the project's own: compare with what the project's atomisp expects from it
-{ awk 'NF{print}' "$w/symvers" "$w/cam/sens/Module.symvers"
+{ awk 'NF{print}' "$w/symvers" "$w/cam/sens/Module.symvers" "$t/Module.symvers"
   modprobe --dump-modversions "$(find "$w/theirs" -name atomisp.ko)" | awk '$2 ~ /^(atomisp_|gmin_)/{print $1 "\t" $2}'; } > "$w/all"; sym=$w/all
 
 # every function a driver uses must have the fingerprint the project's kernel expects, or it will not load
-for m in hideep lp855x_bl dwc3 dwc3-pci yogabook-x90-audio ov2740 ov8858 wv517s ipu-bridge atomisp; do
+for m in hideep lp855x_bl dwc3 dwc3-pci yogabook-x90-audio ov2740 ov8858 wv517s ipu-bridge atomisp $thermal; do
   strip --strip-debug "$out/$m.ko"
   modprobe --dump-modversions "$out/$m.ko" | awk -v m=$m 'NR==FNR{t[$2]=$1;next}{n++; if(t[$2]==$1)ok++; else print "  no match: " $2} END{print m ": " ok+0 " of " n " fingerprints match"; exit !(n && ok==n)}' "$sym" -
 done

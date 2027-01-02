@@ -3,7 +3,7 @@
 # usage: build-yogafix.sh HALO_HANDLER MODULE_DIR ISO OUT.img VIDEO_DRIVER.so
 #   HALO_HANDLER  the project's original halo-keyboard-handler; it is patched here
 #   MODULE_DIR    folder with the drivers (see build-modules.sh)
-#   ISO           the project's release; two settings files and the camera library are made from its system.img
+#   ISO           the project's release; settings files and the camera library are made from its system.img
 #   VIDEO_DRIVER  see build-video-driver.sh
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd); w=$(mktemp -d); o=$(mktemp -d); f=$w/yogafix-files; mkdir "$o/iso" "$o/system"
@@ -18,5 +18,6 @@ python3 -I "$here/fixes/patch_android_files.py" "$o/system/system/vendor" "$f"; 
 bash "$here/startup/build-camera-lib.sh" "$o/system" "$f/lib64/libcamera_atomisp_shim.so"
 cp "$5" "$f/lib64/i965_drv_video.so"
 python3 "$here/fixes/patch_halo.py" "$1" "$f/bin/halo-keyboard-handler"
-for m in hideep dwc3 dwc3-pci yogabook-x90-audio ipu-bridge ov2740 ov8858 wv517s atomisp; do cp "$2/$m.ko" "$f/lib/modules/"; done
+thermal=$(sed -n 's/^load //p' "$here/fixes/thermal/yogabook-thermal.sh")
+for m in $thermal hideep dwc3 dwc3-pci yogabook-x90-audio ipu-bridge ov2740 ov8858 wv517s atomisp; do cp "$2/$m.ko" "$f/lib/modules/"; done
 (cd "$w" && find . | cpio -o -H newc -R 0:0 --quiet | gzip -9) > "$4"; echo "built $4"
