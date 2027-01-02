@@ -66,9 +66,16 @@ grep -E '^(watchdog-|obj-.*CONFIG_WATCHDOG_(CORE|PRETIMEOUT_GOV_NOOP)\))' driver
 make -s "$j" KERNELRELEASE="$rel" M="$t" modules
 # Use the same ordered set at build, packaging and boot.
 thermal=$(sed -n 's/^load //p' "$here/fixes/thermal/yogabook-thermal.sh")
+loaded=" "
 for m in $thermal; do
   file=$t/$m.ko
   [ -f "$file" ] || file=$t/int340x_thermal/$m.ko
+  # The early loader uses insmod directly, without a generated modules.dep.
+  deps=$(modinfo -F depends "$file")
+  for dep in ${deps//,/ }; do
+    [[ $loaded == *" $dep "* ]] || { echo "$m needs $dep loaded first" >&2; exit 1; }
+  done
+  loaded+="$m "
   cp "$file" "$out/"
 done
 
