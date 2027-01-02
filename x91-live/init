@@ -1,0 +1,32 @@
+#!/bin/busybox sh
+# Check the model before pc-init scans disks. Keep PID 1 alive on refusal.
+stop() {
+    echo "Yoga Book: $1. Power off and remove this USB drive."
+    while :; do /bin/busybox sleep 60; done
+}
+
+check_live() {
+    case "$model" in X91F|X91L) ;; *) return 1 ;; esac
+    [ "$product" = "Lenovo YB1-$model" ] || return 1
+    live= id= src=
+    set -f
+    for word in $cmdline; do
+        case "$word" in
+            pc.live=1) live=1 ;;
+            pc.id="$model-live") id=1 ;;
+            pc.src=lineage) src=1 ;;
+            pc.*|androidboot.pc.adb=*) return 1 ;;
+        esac
+    done
+    [ "$live$id$src" = 111 ]
+}
+
+B=/bin/busybox
+$B mkdir -p /proc /sys || stop "Cannot prepare early boot"
+$B mount -t proc proc /proc && $B mount -t sysfs sysfs /sys || stop "Cannot read hardware"
+IFS= read -r model < /x91-model || stop "Missing image profile"
+IFS= read -r product < /sys/class/dmi/id/product_name || stop "Unknown tablet"
+IFS= read -r cmdline < /proc/cmdline || stop "Missing boot options"
+check_live || stop "Expected YB1-$model and its live USB options"
+$B umount /sys && $B umount /proc || stop "Cannot hand off to pc-init"
+exec /pc-init
