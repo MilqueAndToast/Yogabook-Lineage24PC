@@ -1,4 +1,4 @@
-# Change two of the build's own settings files for the YB1-X90F.
+# Adapt the build's own files for the YB1-X90F.
 # usage: patch_android_files.py VENDOR_DIR OUT_DIR
 import os, sys
 src, out = sys.argv[1:]
@@ -11,7 +11,7 @@ def edit(name, *changes):
 mark = '# Pre-load Yoga Book SST & RT5677 audio modules'
 edit('bin/pc-audio.sh', (mark, '''# YB1-X90: the firmware leaves out the codec and the vibration drivers. Must come before anything touches their pins.
 # calibrate=1 calibrates the vibration motors at every start instead of using saved values, which buzzes for two seconds
-insmod /vendor/lib/modules/yogabook-x90-audio.ko calibrate=0 2>/dev/null || true
+/system/bin/sh /vendor/bin/yogabook-audio-load.sh calibrate=0 || true
 
 ''' + mark))
 

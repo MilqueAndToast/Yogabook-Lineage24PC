@@ -84,13 +84,23 @@ static const struct property_entry headset_props[] = {
 };
 static const struct software_node headset_node = { .properties = headset_props };
 
-/*
- * The vibration driver normally calibrates both motors when it starts, which buzzes for two seconds. The chips forget the
- * result without power. So start it without calibration and load the result of one done earlier (see set_vibrator).
- */
+/* The DRV2604Ls lose their calibration on power off. Restore only a complete pair from this tablet. */
+#define DRV_STATUS	0x00
+#define DRV_DIAG_FAIL	BIT(3)
+#define DRV_GO		0x0c
+#define DRV_CAL_START	0x18
+#define DRV_CAL_COUNT	7	/* compensation, back EMF, feedback and controls 1-4 */
+
 static bool calibrate;
 module_param(calibrate, bool, 0444);
-MODULE_PARM_DESC(calibrate, "Calibrate the vibration motors at every start instead of using saved values");
+MODULE_PARM_DESC(calibrate, "Force calibration of both vibration motors even with saved values");
+
+static u8 right_cal[DRV_CAL_COUNT], left_cal[DRV_CAL_COUNT];
+static unsigned int right_count, left_count;
+module_param_array(right_cal, byte, &right_count, 0400);
+module_param_array(left_cal, byte, &left_count, 0400);
+MODULE_PARM_DESC(right_cal, "Right DRV2604L registers 0x18-0x1e, in order");
+MODULE_PARM_DESC(left_cal, "Left DRV2604L registers 0x18-0x1e, in order");
 
 #define VIBRATOR_PROPS(mode)						\
 	PROPERTY_ENTRY_U32("vib-rated-mv", 1500),			\
@@ -132,26 +142,60 @@ static struct i2c_client *add_client(const char *path, const char *type, u16 add
 	return client;
 }
 
-/*
- * The settings a calibration left in the two chips of one YB1-X90F. The first two values differ a little for each motor.
- * The driver itself only touches the mode and strength registers after its start.
- */
-static void set_vibrator(struct i2c_client *client, u8 compensation, u8 back_emf)
-{
-	const u8 regs[][2] = {
-		{ 0x18, compensation }, { 0x19, back_emf },
-		{ 0x1a, 0xbb }, { 0x1b, 0x93 }, { 0x1c, 0xf5 }, { 0x1d, 0x48 }, { 0x1e, 0x30 },
-	};
-	int i;
+/* Take a snapshot at probe time, before playback can change the chip's state. */
+static u8 right_result[DRV_CAL_COUNT], left_result[DRV_CAL_COUNT];
 
-	if (calibrate || !client || !i2c_client_has_driver(client))
-		return;
-	for (i = 0; i < ARRAY_SIZE(regs); i++)
-		if (i2c_smbus_write_byte_data(client, regs[i][0], regs[i][1]) < 0) {
-			pr_warn(NAME ": %s: could not set register 0x%02x\n", dev_name(&client->dev), regs[i][0]);
-			return;
+static bool init_vibrator(struct i2c_client *client, const u8 *saved, u8 *result)
+{
+	int i, val;
+
+	if (!client || !i2c_client_has_driver(client))
+		return false;
+
+	if (calibrate) {
+		/* The driver's synchronous mode 0 probe waits for GO to clear. Check the outcome too. */
+		val = i2c_smbus_read_byte_data(client, DRV_GO);
+		if (val < 0 || (val & BIT(0))) {
+			pr_warn(NAME ": %s: calibration incomplete (GO %d)\n", dev_name(&client->dev), val);
+			return false;
 		}
+		val = i2c_smbus_read_byte_data(client, DRV_STATUS);
+		if (val < 0 || (val & DRV_DIAG_FAIL)) {
+			pr_warn(NAME ": %s: calibration failed (STATUS %d)\n", dev_name(&client->dev), val);
+			return false;
+		}
+	} else {
+		for (i = 0; i < DRV_CAL_COUNT; i++)
+			if (i2c_smbus_write_byte_data(client, DRV_CAL_START + i, saved[i]) < 0) {
+				pr_warn(NAME ": %s: could not restore register 0x%02x\n",
+					dev_name(&client->dev), DRV_CAL_START + i);
+				return false;
+			}
+	}
+
+	for (i = 0; i < DRV_CAL_COUNT; i++) {
+		val = i2c_smbus_read_byte_data(client, DRV_CAL_START + i);
+		if (val < 0 || (!calibrate && val != saved[i])) {
+			pr_warn(NAME ": %s: could not verify register 0x%02x\n",
+				dev_name(&client->dev), DRV_CAL_START + i);
+			return false;
+		}
+		result[i] = val;
+	}
+	return true;
 }
+
+/* One line, right then left. Both fields are ready to pass back as byte array parameters. */
+static ssize_t vibrator_cal_show(struct device *dev, struct device_attribute *attr, char *buf)
+{
+	const u8 *r = right_result, *l = left_result;
+
+	return sysfs_emit(buf, "0x%02x,0x%02x,0x%02x,0x%02x,0x%02x,0x%02x,0x%02x "
+			  "0x%02x,0x%02x,0x%02x,0x%02x,0x%02x,0x%02x,0x%02x\n",
+			  r[0], r[1], r[2], r[3], r[4], r[5], r[6],
+			  l[0], l[1], l[2], l[3], l[4], l[5], l[6]);
+}
+static DEVICE_ATTR_RO(vibrator_cal);
 
 static int headset_irq(void)
 {
@@ -194,7 +238,8 @@ static bool use_x90_mach(void)
 
 static int __init x90_audio_init(void)
 {
-	struct i2c_client *codec;
+	struct i2c_client *codec, *motor;
+	bool right_ok, left_ok;
 	struct device *lpe;
 	int i, ret;
 
@@ -207,12 +252,19 @@ static int __init x90_audio_init(void)
 	for (i = 0; i < ARRAY_SIZE(pins); i++)
 		gpiod_add_lookup_table(pins[i]);
 
+	if (right_count != DRV_CAL_COUNT || left_count != DRV_CAL_COUNT)
+		calibrate = true;
 	if (calibrate) {
 		right_node.properties = calibrating_props;
 		left_node.properties = calibrating_props;
 	}
-	set_vibrator(add_client("\\_SB_.PCI0.I2C1", "drv2604l", 0x5a, "drv2604l.0", &right_node, 0), 0x06, 0xc5);
-	set_vibrator(add_client("\\_SB_.PCI0.I2C4", "drv2604l", 0x5a, "drv2604l.1", &left_node, 0), 0x07, 0xd0);
+	motor = add_client("\\_SB_.PCI0.I2C1", "drv2604l", 0x5a, "drv2604l.0", &right_node, 0);
+	right_ok = init_vibrator(motor, right_cal, right_result);
+	motor = add_client("\\_SB_.PCI0.I2C4", "drv2604l", 0x5a, "drv2604l.1", &left_node, 0);
+	left_ok = init_vibrator(motor, left_cal, left_result);
+	if (right_ok && left_ok && device_create_file(&own->dev, &dev_attr_vibrator_cal))
+		pr_warn(NAME ": could not publish vibration calibration\n");
+
 	codec = add_client("\\_SB_.PCI0.I2C1", "rt5677", 0x2c, "rt5677", &codec_node, 0);
 	add_client("\\_SB_.PCI0.I2C1", "ts3a227e", 0x3b, "ts3a227e", &headset_node, headset_irq());
 
