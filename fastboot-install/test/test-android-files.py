@@ -60,4 +60,9 @@ with tempfile.TemporaryDirectory() as tmp:
     assert 'mmap_no_irq' not in (out / policy).read_text()
     root = ET.parse(out / policy)
     assert root.find("devicePorts/devicePort[@tagName='Wired Headphone']/profile").get('samplingRates') == '44100 48000'
+    # Fresh installs patch only the bring-up script in place. The boot payload
+    # must produce identical bytes so already-updated systems stay read-only.
+    subprocess.run([sys.executable, here / 'fixes/patch_android_files.py', '--wifi-only', src, src], check=True)
+    assert (src / 'bin/yogabook-fixes.sh').read_text() == bringup
+    assert (src / 'bin/pc-audio.sh').read_bytes() == (vendor / 'bin/pc-audio.sh').read_bytes()
 print('Vendor file checks passed')
