@@ -2,7 +2,7 @@
 
 This is the story behind the kit: what went wrong when we put Android 17 on a Yoga Book YB1-X90F, how we found each cause, and what we changed. To install it, use the [guide](README.md). You do not need this file for that.
 
-The work was done on one tablet on December 29 and 30, 2026. Where we are not sure of a cause, this file says so.
+The original hardware tests were done on one tablet on December 29 and 30, 2026. Where we are not sure of a cause, this file says so.
 
 ## Contents
 
@@ -108,7 +108,19 @@ Video is choppy, about 4 to 5 frames a second, although the cameras deliver 24 a
 
 ### Vibration at every start
 
-Once the vibration motors worked, the tablet buzzed for two seconds at every start. That was the driver calibrating them, one second each. Every motor is slightly different, and the chip needs to know how its motor responds to start and stop it cleanly. The chip forgets the result when the tablet is off, so the driver measures again each time. We read the values out of both chips after a calibration, and [our driver](fixes/sound/yogabook-x90-audio.c) now loads them without measuring. They come from one tablet, so on yours the vibration may feel slightly different. The [guide](README.md#if-something-goes-wrong) says how to turn the calibration back on.
+Once the vibration motors worked, the tablet buzzed for two seconds at every start. That was the driver calibrating them, one second each. Every motor is slightly different, and the chip needs to know how its motor responds to start and stop it cleanly. The chip forgets the result when the tablet is off, so the driver measures again each time. The original fix reused the measurements from one tablet on every unit.
+
+The [loader](fixes/sound/yogabook-audio-load.sh) now asks the driver to calibrate when there is no complete saved pair. The driver checks that both chips finished successfully and reads back registers `0x18` through `0x1e`. The loader replaces `/data/vendor/yogabook/vibrator-cal` only after both readings succeed. Later starts restore the pair. A failed first measurement leaves the tablet ready to try again on the next start.
+
+### Wired audio
+
+The TS3A227E reports headphones and a headset microphone separately. The [jack watcher](fixes/sound/yogabook-jack.sh) uses these readings to switch the speaker amplifier and select the analog or digital microphone. The build reuses the ISO's actual speaker profile and available input routes. The release ISO includes HDMI and omits the memory-mapped ports in the checked-in audio policy.
+
+### Thermal management and Wi-Fi-only startup
+
+The kernel configuration enables drivers that the release leaves out of its module archive. The [thermal service](fixes/thermal) loads the missing drivers and their dependencies early. It leaves the kernel's thermal policy in place and does not open the watchdog. The legacy PCI driver can expose additional temperature sensors on Cherry Trail. The standalone DTS driver may find no matching device.
+
+The X90F has no cellular modem. Both installation paths remove the radio and modem startup files, VINTF declaration, telephony feature file and product overlays as a group before Android starts. This also drops the forced xHCI power setting and the wait for a modem device. In the actual ISO, `pc-modemd` starts independently even without the radio service. The GNSS service normally connects to its socket. Check location behavior and logs on the X90F. The shared ISO and other models are unchanged.
 
 ### The profile picker at every start
 
@@ -133,6 +145,10 @@ A driver loads only if it matches the kernel. [tools/kernelinfo.py](tools/kernel
 Opening a panel takes about 60 ms a frame, where 16 ms would look smooth. The processor and the graphics chip both run at full speed while it happens. On our tablet we tried turning off window blur and compiling the main apps in advance. Neither made a measurable difference. Shorter animations may feel quicker, but they do not change the speed. None of this is in the kit.
 
 ## Chrome and video
+
+### Vulkan on Cherry Trail
+
+The original dispatcher sent every i915 device to the same Intel driver. The [patched dispatcher](fixes/graphics/vulkan_pc_cht.patch) asks each i915 render node for its PCI device ID. It selects the bundled HasVK driver for `0x22b0` and `0x22b1` and keeps the original mapping otherwise. The 32-bit and 64-bit dispatchers both honor `persist.yogabook.vulkan.disable=1`. Testing on the tablet is still needed to determine whether this changes Chrome or WebGL behavior.
 
 ### Chrome crashes
 
@@ -159,7 +175,7 @@ After we wrote the image with this driver, the first restart ended in a black sc
 
 ## How the fixes get into Android
 
-The backlight driver and a first copy of the touchscreen driver are built into the Android image. All other fixes are kept in the small start partition instead, in `yogafix.img`.
+The backlight driver and a first copy of the touchscreen driver are built into the Android image. The Android image also gets the Wi-Fi-only cleanup. The start partition carries that cleanup and the other fixes in `yogafix.img` so an update can apply them to an existing installation.
 
 Before every start, [startup/yogafix](startup/yogafix) compares its files with the ones in the Android image and copies over any that are missing or different. It also prepares the camera table. Then it starts Android. If a step fails, Android still starts.
 
@@ -182,6 +198,8 @@ The project's kernel has KernelSU built in, and we could not rebuild the kernel 
 In a virtual machine, a test program got root control from the same kernel without this option and was refused with it. Android also started to its first setup screen. This version has not been run on a tablet.
 
 ## How it was tested
+
+The table records the original tests. The [X90F checks](README.md#checking-the-x90f) for the new changes still need a tablet.
 
 | Where | What |
 |---|---|

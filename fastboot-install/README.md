@@ -10,6 +10,8 @@ This kit installs the Android 17 build from [balajigb1967/Yogabook-Lineage24PC](
 
 ## What works
 
+These tablet results describe the previous kit. The new per-tablet calibration, wired audio, thermal drivers, Vulkan selection and Wi-Fi-only startup still need a physical X90F test. See [Checking the X90F](#checking-the-x90f).
+
 | Item | State |
 |---|---|
 | Startup, picture, backlight, Halo keyboard keys, touchscreen | Works |
@@ -24,7 +26,7 @@ This kit installs the Android 17 build from [balajigb1967/Yogabook-Lineage24PC](
 | Speed | Slow. Opening a panel takes about 60 ms a frame |
 | Headphones, microphone quality, sleep, pen, charging | Not tested |
 
-The installation was first done step by step with separate scripts. This kit combines them. The drivers it builds were compared with the ones on the working tablet and contain the same code, but the combined Windows script has only been run against a simulated tablet.
+The installation was first done step by step with separate scripts. This kit combines them. The original drivers were compared with the ones on the working tablet. The combined Windows script has only been run against a simulated tablet.
 
 ## With or without root
 
@@ -48,7 +50,7 @@ You can switch later without losing data: `.\yogabook.ps1 Update -NoRoot` or `.\
 - Linux for building. [WSL](https://learn.microsoft.com/windows/wsl/install) on the same PC is fine. Tested with Fedora 45:
 
   ```
-  sudo dnf install git curl gcc make flex bison bc patch cpio file busybox python3 kmod attr e2fsprogs dosfstools mtools android-tools grub2-tools-extra grub2-efi-x64-modules openssl-devel elfutils-libelf-devel dwarves meson ninja-build unzip pkgconf-pkg-config
+  sudo dnf install git curl gcc glibc-static gawk make flex bison bc patch cpio file busybox python3 kmod attr e2fsprogs dosfstools mtools android-tools grub2-tools grub2-tools-extra grub2-efi-x64-modules openssl-devel elfutils-libelf-devel dwarves meson ninja-build unzip pkgconf-pkg-config
   ```
 - Lenovo's firmware package for the YB1-X90F, for its `boot.img` (see [below](#lenovos-firmware-package)).
 
@@ -88,7 +90,7 @@ Steps marked **Linux** run in this folder in WSL. Steps marked **PC** run in Pow
 sudo ./build.sh /root/yogabook /mnt/c/Users/YOU/.android/adbkey.pub
 ```
 
-This downloads about 7 GB, checks it, builds ten drivers, the camera library and the video driver, and prepares the images. If it stops, run it again; finished steps are skipped. The second argument is optional: it approves your PC for USB debugging in advance, which helps if touch does not work. The file exists once you have used `adb` on that PC.
+This downloads about 7 GB, checks it, builds the kernel modules, camera library, video driver and both Vulkan dispatchers, and prepares the images. If it stops, run it again; finished steps are skipped. The second argument is optional: it approves your PC for USB debugging in advance, which helps if touch does not work. The file exists once you have used `adb` on that PC.
 
 Then build the backup program from the `boot.img` in [Lenovo's package](#lenovos-firmware-package), here placed in `C:\yogabook`, and copy the kit to Windows:
 
@@ -160,13 +162,22 @@ Until this step, the next restart goes back to Lenovo's startup. When Android 17
 
 The cameras work from this second start on. The first start only prepares a corrected copy of a firmware table for them. The firmware itself is not changed.
 
+## Checking the X90F
+
+After Android finishes starting, run the [read-only checks](test/check-hardware.sh) from this folder with one authorized X90F connected. In a Linux shell or Windows Command Prompt, run `adb shell sh < test/check-hardware.sh`. In PowerShell, run `cmd /c "adb shell sh < test/check-hardware.sh"`.
+
+- Compare the first start with the next cold start on the same tablet. Expect a short buzz for calibration, then quiet starts. A denied read of the private calibration file is inconclusive.
+- At low volume, test the speakers, headphones and a headset with a microphone. Repeat the checks after each change and after unplugging. Verify audio with playback and a voice recording.
+- Check thermal zones and readings, Wi-Fi, Bluetooth, USB and location behavior. Expect no active XMM7260 or pc-modemd service, no telephony overlays and no modem wait. Some optional sensors may be absent.
+- Try Chrome and a WebGL page with the default Vulkan driver. If graphics regress, use `adb shell setprop persist.yogabook.vulkan.disable 1`, then restart. Set the property to `0` and restart to restore the default. Seeing the driver files alone cannot confirm which driver an app loaded.
+
 ## If something goes wrong
 
 | What you see | What to do |
 |---|---|
 | "bootloader error code 04" | Normal with Secure Boot off. Wait |
 | The profile picker shows for a few seconds at the start | Normal. With a single profile, the tablet then opens it by itself. To choose yourself every time, run `adb shell setprop persist.yogabook.picker 1` |
-| The key vibration feels weak or uneven | It uses values measured on our tablet. To let yours measure its own at every start, change `calibrate=0` to `calibrate=1` in [fixes/patch_android_files.py](fixes/patch_android_files.py) and follow [Changing a fix later](#changing-a-fix-later) |
+| The key vibration feels weak or uneven | Each tablet measures both motors once and saves the result. To force a new measurement at every start, change `calibrate=0` to `calibrate=1` in [fixes/patch_android_files.py](fixes/patch_android_files.py) and follow [Changing a fix later](#changing-a-fix-later) |
 | "unknown command 'fetch'" or "avb footer" | Harmless messages from newer fastboot versions |
 | The tablet restarts again and again | Hold Power until it is off, then use DnX mode and `Install` or `Update` |
 | "install folder not found on any disk" | The large image was not written correctly. Run `Install` again |
@@ -182,6 +193,8 @@ The cameras work from this second start on. The first start only prepares a corr
 Do not install system updates from inside Android 17. An update replaces the prepared system image.
 
 ## Changing a fix later
+
+For the first build after these changes, use a fresh work folder or clear the `done-modules`, `done-boot`, `done-system` and `done-userdata` markers. Keep the video build cache for the Vulkan build. An X90F update removes the LTE service declarations and overlays from the Android image. Flashing an older start partition alone will not restore those files.
 
 Edit the files in [fixes](fixes) or [startup](startup), delete `done-boot` in the work folder (and `done-modules` if you changed a driver), and run `build.sh` again. For the video driver, delete `done-video` as well. Then run step 5 again. Copy the new `bootloader2` images and `SHA256SUMS.txt` to the kit on the PC and run `.\yogabook.ps1 Update`, with `-NoRoot` if you use that version. Your data stays. After an update, restart the tablet once more to get the cameras back.
 
@@ -203,7 +216,7 @@ For how each problem was found, see [What we did, and why](WHAT-WE-DID.md).
 | Rear camera pictures are upside down with the keyboard folded behind the screen | That camera is in the keyboard half, so folding turns it over. Android only knows one fixed angle for each camera | [fixes/camera/shim.patch](fixes/camera/shim.patch) turns the picture while the keyboard is folded back |
 | After some starts, the keyboard stays on when you fold it back | The driver that notices the fold waits for the pen chip, which sometimes misses its only chance to answer | [fixes/fold](fixes/fold) asks it again |
 | No sound, no key vibration | The firmware leaves out the sound chip and the two vibration drivers | [fixes/sound/yogabook-x90-audio.c](fixes/sound/yogabook-x90-audio.c) adds them |
-| The tablet vibrates for two seconds at every start | The vibration driver calibrates both motors each time, because the chips forget the result without power | [fixes/sound/yogabook-x90-audio.c](fixes/sound/yogabook-x90-audio.c) loads saved values instead |
+| The tablet vibrates for two seconds at every start | The vibration driver calibrates both motors each time, because the chips forget the result without power | [fixes/sound/yogabook-x90-audio.c](fixes/sound/yogabook-x90-audio.c) restores the values saved by this tablet after its first successful measurement |
 | The profile picker appears at every start, even with one profile | The build always starts with its login screen | [fixes/owner](fixes/owner) opens the profile if there is only one |
 | Fastboot needs a button combination | Android 17 has no way to ask for it | [fixes/fastboot](fixes/fastboot) and an entry in the start menu |
 | adb stalls without a hub | Probably USB link power saving | [fixes/dwc3-pci-cherrytrail-lpm.patch](fixes/dwc3-pci-cherrytrail-lpm.patch) |
@@ -221,7 +234,7 @@ Lenovo's files (`boot.img`, `loader.efi`), the Android image and the kernel sour
 
 ## License
 
-The files in this folder are under the [MIT license](LICENSE), except for these, which are under [GPL-2.0](LICENSE-GPL-2.0.txt) because they change Linux kernel code or come from GPL projects:
+The kit uses the [MIT license](LICENSE) with the file-specific exceptions and upstream terms below. Linux changes use [GPL-2.0-only](LICENSE-GPL-2.0.txt) unless otherwise indicated.
 
 | File | Based on |
 |---|---|
@@ -233,4 +246,6 @@ The files in this folder are under the [MIT license](LICENSE), except for these,
 
 [fixes/camera/shim.patch](fixes/camera/shim.patch) changes a file of the original project, which has no license. Our changes in it are MIT; the file itself is not ours.
 
-This covers only this folder. The rest of the repository comes from [the original project](https://github.com/balajigb1967/Yogabook-Lineage24PC), which had no license when this folder was added. The images you build also contain other people's software, such as Android, Linux and Google's apps, which keeps its own terms.
+The [Vulkan patch](fixes/graphics/vulkan_pc_cht.patch) modifies the [device tree dispatcher](../upstream_device_tree/vulkan) under [Apache-2.0](../upstream_device_tree/LICENSE). Preserve the license and notices and identify modifications when redistributing it.
+
+These terms cover only this folder. The rest of the repository comes from [the original project](https://github.com/balajigb1967/Yogabook-Lineage24PC), which had no license when this folder was added. The images you build also contain other people's software, such as Android, Linux and Google's apps, which keeps its own terms.
