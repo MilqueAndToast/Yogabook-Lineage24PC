@@ -1,10 +1,10 @@
-# Adapt the build's own files for the YB1-X90F or just the shared RT5677 jack policy.
-# usage: patch_android_files.py [--wifi-only|--jack-only] VENDOR_DIR OUT_DIR
+# Adapt the build's own files for the YB1-X90F or selected shared fixes.
+# usage: patch_android_files.py [--wifi-only|--jack-only|--camera-only] VENDOR_DIR OUT_DIR
 import os, sys
 from copy import deepcopy
 import xml.etree.ElementTree as ET
-if len(sys.argv) != 3 and (len(sys.argv) != 4 or sys.argv[1] not in ('--wifi-only', '--jack-only')):
-    sys.exit('expected [--wifi-only|--jack-only] VENDOR_DIR OUT_DIR')
+if len(sys.argv) != 3 and (len(sys.argv) != 4 or sys.argv[1] not in ('--wifi-only', '--jack-only', '--camera-only')):
+    sys.exit('expected [--wifi-only|--jack-only|--camera-only] VENDOR_DIR OUT_DIR')
 wifi_only = sys.argv[1] == '--wifi-only'
 src, out = sys.argv[-2:]
 def edit(name, *changes):
@@ -43,6 +43,27 @@ def patch_jack():
     edit('bin/yogabook_audio_init.sh',
          (ready, '/system/bin/sh /vendor/bin/yogabook-jack.sh --once || true\n' + ready))
 
+def patch_camera():
+    # photos in 3200x2400: allow the size, and files of up to 12 MB
+    last = '            <Limit  width="2592" height="1944" fpsBound="5.0" />\n'
+    edit('etc/external_camera_config.xml', (last, last + '            <Limit  width="3200" height="2400" fpsBound="30.0" />\n'),
+         ('<MaxJpegBufferSize bytes="3145728"/> <!-- 3MB (~= 1080p YUV420) -->', '<MaxJpegBufferSize bytes="12582912"/>'))
+
+    # ISO camera profiles 100 and 101; the file only lists 480p for both
+    sd = '''        <EncoderProfile quality="480p" fileFormat="mp4" duration="60">
+            <Video codec="h264" bitRate="2500000" width="640" height="480" frameRate="30" />
+            <Audio codec="aac" bitRate="128000" sampleRate="48000" channels="2" />
+        </EncoderProfile>
+'''
+    def profile(name, rate, w, h): return sd.replace('480p', name).replace('2500000', rate).replace('width="640" height="480"', f'width="{w}" height="{h}"')
+    hd = profile('720p', '5000000', 1280, 720); fhd = profile('1080p', '10000000', 1920, 1080)
+    head = '    <CamcorderProfiles cameraId="%s">\n' + sd
+    edit('etc/media_profiles_V1_0.xml', (head % 100, head % 100 + hd), (head % 101, head % 101 + hd + fhd))
+
+if sys.argv[1] == '--camera-only':
+    patch_camera()
+    sys.exit(0)
+
 if sys.argv[1] == '--jack-only':
     patch_jack()
     sys.exit(0)
@@ -64,20 +85,5 @@ edit('bin/pc-audio.sh', (mark, '''# YB1-X90: the firmware leaves out the codec a
 
 ''' + mark))
 
-# photos in 3200x2400: allow the size, and files of up to 12 MB
-last = '            <Limit  width="2592" height="1944" fpsBound="5.0" />\n'
-edit('etc/external_camera_config.xml', (last, last + '            <Limit  width="3200" height="2400" fpsBound="30.0" />\n'),
-     ('<MaxJpegBufferSize bytes="3145728"/> <!-- 3MB (~= 1080p YUV420) -->', '<MaxJpegBufferSize bytes="12582912"/>'))
-
-# camera 100 is the rear one, 101 the front one; the file only lists 480p for both
-sd = '''        <EncoderProfile quality="480p" fileFormat="mp4" duration="60">
-            <Video codec="h264" bitRate="2500000" width="640" height="480" frameRate="30" />
-            <Audio codec="aac" bitRate="128000" sampleRate="48000" channels="2" />
-        </EncoderProfile>
-'''
-def profile(name, rate, w, h): return sd.replace('480p', name).replace('2500000', rate).replace('width="640" height="480"', f'width="{w}" height="{h}"')
-hd = profile('720p', '5000000', 1280, 720); fhd = profile('1080p', '10000000', 1920, 1080)
-head = '    <CamcorderProfiles cameraId="%s">\n' + sd
-edit('etc/media_profiles_V1_0.xml', (head % 100, head % 100 + hd), (head % 101, head % 101 + hd + fhd))
-
+patch_camera()
 patch_jack()

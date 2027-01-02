@@ -27,6 +27,13 @@ with tempfile.TemporaryDirectory() as tmp:
     </CamcorderProfiles>
 ''' for num in (100, 101)))
     subprocess.run([sys.executable, here / 'fixes/patch_android_files.py', src, out], check=True)
+    camera = Path(tmp) / 'camera'
+    subprocess.run([sys.executable, '-I', here / 'fixes/patch_android_files.py',
+                    '--camera-only', src, camera], check=True)
+    assert sorted(p.relative_to(camera).as_posix() for p in camera.rglob('*') if p.is_file()) == [
+        'etc/external_camera_config.xml', 'etc/media_profiles_V1_0.xml']
+    for file in (camera / 'etc').iterdir():
+        assert file.read_bytes() == (out / 'etc' / file.name).read_bytes()
     for script in (out / 'bin').iterdir():
         subprocess.run(['sh', '-n', script], check=True)
     bringup = (out / 'bin/yogabook-fixes.sh').read_text()
