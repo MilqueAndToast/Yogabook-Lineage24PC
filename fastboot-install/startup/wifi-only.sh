@@ -4,7 +4,8 @@ wifi_only() (
     cd "$1" || exit 1
     [ -d vendor/etc/init ] && [ -d product/overlay ] || exit 1
     stage=.yogafix-radio
-    set -- "$2" vendor/etc/init/android.hardware.radio.xmm7260.rc \
+    # iso-build-32 starts pc-modemd independently at late_start, unlike the source overlay.
+    set -- "$2" vendor/etc/init/android.hardware.radio.xmm7260.rc vendor/etc/init/pc-modemd.rc \
         vendor/etc/vintf/manifest/android.hardware.radio.xmm7260.xml \
         vendor/etc/permissions/android.hardware.telephony.data.xml \
         product/overlay/PcTelephony*.apk
@@ -35,7 +36,7 @@ wifi_only() (
             exit 1
         fi
     done
-    for file in "$stage"/android.hardware.radio.xmm7260.rc "$stage"/android.hardware.radio.xmm7260.xml \
+    for file in "$stage"/pc-modemd.rc "$stage"/android.hardware.radio.xmm7260.rc "$stage"/android.hardware.radio.xmm7260.xml \
                 "$stage"/android.hardware.telephony.data.xml "$stage"/PcTelephony*.apk; do
         $B rm -f "$file" || exit 1
     done

@@ -118,7 +118,7 @@ done
 
 echo 'Wi-Fi only (expect no LTE declarations, overlays, services or wait)'
 presence 'Radio init' /vendor/etc/init/android.hardware.radio.xmm7260.rc
-presence 'Modem init (may remain disabled)' /vendor/etc/init/pc-modemd.rc
+presence 'Modem init' /vendor/etc/init/pc-modemd.rc
 presence 'Radio VINTF' /vendor/etc/vintf/manifest/android.hardware.radio.xmm7260.xml
 presence 'Telephony permission' /vendor/etc/permissions/android.hardware.telephony.data.xml
 presence 'Radio binary (may remain inactive)' /vendor/bin/hw/android.hardware.radio-service.xmm7260
