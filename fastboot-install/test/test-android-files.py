@@ -43,4 +43,18 @@ with tempfile.TemporaryDirectory() as tmp:
     for name in ('primary input', 'mmap_no_irq_in'):
         assert routes[name] == 'Built-In Mic,Headset Mic'
     assert 'Wired Headset' not in [e.text for e in module.findall('attachedDevices/item')]
+    # The shipped ISO lacks mmap ports and carries an explicit speaker profile.
+    root = ET.parse(src / policy)
+    for path, match in (('mixPorts', 'mixPort'), ('routes', 'route')):
+        parent = root.find(path)
+        for entry in parent.findall(match):
+            if 'mmap_no_irq_in' in entry.attrib.values() or entry.get('name') == 'mmap_no_irq_out':
+                parent.remove(entry)
+    root.find("routes/route[@sink='Speaker']").set('sources', 'primary output,compressed_offload')
+    ET.SubElement(root.find("devicePorts/devicePort[@tagName='Speaker']"), 'profile', samplingRates='44100 48000')
+    root.write(src / policy)
+    subprocess.run([sys.executable, here / 'fixes/patch_android_files.py', src, out], check=True)
+    assert 'mmap_no_irq' not in (out / policy).read_text()
+    root = ET.parse(out / policy)
+    assert root.find("devicePorts/devicePort[@tagName='Wired Headphone']/profile").get('samplingRates') == '44100 48000'
 print('Vendor file checks passed')

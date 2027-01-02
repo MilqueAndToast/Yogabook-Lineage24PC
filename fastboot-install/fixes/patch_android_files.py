@@ -1,6 +1,8 @@
 # Adapt the build's own files for the YB1-X90F.
 # usage: patch_android_files.py VENDOR_DIR OUT_DIR
 import os, sys
+from copy import deepcopy
+import xml.etree.ElementTree as ET
 src, out = sys.argv[1:]
 def edit(name, *changes):
     t = open(f'{src}/{name}').read()
@@ -31,18 +33,29 @@ hd = profile('720p', '5000000', 1280, 720); fhd = profile('1080p', '10000000', 1
 head = '    <CamcorderProfiles cameraId="%s">\n' + sd
 edit('etc/media_profiles_V1_0.xml', (head % 100, head % 100 + hd), (head % 101, head % 101 + hd + fhd))
 
-# Keep the speaker as the default. A wired accessory is only present when plugged in.
-edit('etc/primary_audio_policy_configuration.xml',
-     ('</devicePorts>', '''    <devicePort tagName="Wired Headphone" type="AUDIO_DEVICE_OUT_WIRED_HEADPHONE" role="sink"/>
-        <devicePort tagName="Wired Headset" type="AUDIO_DEVICE_OUT_WIRED_HEADSET" role="sink"/>
-        <devicePort tagName="Headset Mic" type="AUDIO_DEVICE_IN_WIRED_HEADSET" role="source"/>
-    </devicePorts>'''),
-     ('</routes>', '''    <route type="mix" sink="Wired Headphone" sources="primary output,compressed_offload,mmap_no_irq_out"/>
-        <route type="mix" sink="Wired Headset" sources="primary output,compressed_offload,mmap_no_irq_out"/>
-    </routes>'''),
-     *((f'sink="{port}"\n               sources="Built-In Mic"',
-        f'sink="{port}"\n               sources="Built-In Mic,Headset Mic"')
-       for port in ('primary input', 'mmap_no_irq_in')))
+# The ISO has HDMI and no mmap ports. The checked-in device tree is the other
+# way round. Reuse each image's actual speaker profile and capture routes.
+policy = 'etc/primary_audio_policy_configuration.xml'
+text = open(f'{src}/{policy}').read()
+module = ET.fromstring(text, parser=ET.XMLParser(target=ET.TreeBuilder(insert_comments=True)))
+ports, routes = module.find('devicePorts'), module.find('routes')
+speaker = ports.find("devicePort[@tagName='Speaker']")
+playback = routes.find("route[@sink='Speaker']")
+if speaker is None or playback is None or routes.find("route[@sink='primary input'][@sources='Built-In Mic']") is None:
+    raise ValueError('unrecognized primary audio policy')
+for name in ('Wired Headphone', 'Wired Headset'):
+    port, route = deepcopy(speaker), deepcopy(playback)
+    port.set('tagName', name)
+    port.set('type', 'AUDIO_DEVICE_OUT_' + name.upper().replace(' ', '_'))
+    route.set('sink', name)
+    ports.append(port)
+    routes.append(route)
+ET.SubElement(ports, 'devicePort', tagName='Headset Mic', type='AUDIO_DEVICE_IN_WIRED_HEADSET', role='source')
+for route in routes.findall("route[@sources='Built-In Mic']"):
+    route.set('sources', 'Built-In Mic,Headset Mic')
+ET.indent(module, space='    ')
+with open(f'{out}/{policy}', 'w') as f:
+    f.write(text[:text.index('<module ')] + ET.tostring(module, encoding='unicode') + '\n')
 
 # Restore an already inserted headset each time the original mixer setup resets the switches.
 ready = 'log_kmsg "Audio hardware successfully configured'
