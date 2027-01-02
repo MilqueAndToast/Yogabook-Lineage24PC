@@ -1,6 +1,6 @@
 # Lenovo Yoga Book LineageOS 24.0 PC (`lineage_pc_x86_64`)
 
-> **YB1-X91F or YB1-X91L (Windows models)?** Try the experimental [X91 live USB builder](x91-live/README.md). Choose the exact model. These images run Android with temporary data and omit the eMMC installer. Physical testing is pending.
+> **YB1-X91F or YB1-X91L (Windows models)?** Use the [experimental X91 builder](x91-live/README.md) for a temporary live ISO or a persistent USB installation with a recovery entry. Choose the exact model. Neither image includes the eMMC installer. Physical testing is pending. The shared ISO and direct flasher below are separate tools.
 >
 > **YB1-X90F, no USB hub or keyboard?** This fork adds a kit that installs this build with one USB cable. It gets the touchscreen, mousepad, both cameras, the speakers, key vibration and USB debugging working on that model.
 >

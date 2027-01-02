@@ -6,7 +6,7 @@ This kit installs the Android 17 build from [balajigb1967/Yogabook-Lineage24PC](
 > - Tested on **one** YB1-X90F. Unlocking and installing each erase the tablet's apps, accounts and files. A mistake can leave it unable to start.
 > - Do the backup in step 4. Some partitions (`factory`, `config`, `persistent`) are unique to your tablet and cannot be downloaded.
 > - The original build is rooted (KernelSU). This kit can also install it [without root](#with-or-without-root). In both versions SELinux only logs problems instead of blocking them, so do not keep sensitive accounts on it.
-> - Not for the X90L (mobile data), X91F or X91L (Windows). They were not tested.
+> - Never flash this kit to an X90L, X91F or X91L. The separate [X91 builder](../x91-live/README.md) can read selected driver files from a locally built kit. The Windows models have different firmware and storage layouts.
 
 ## What works
 
