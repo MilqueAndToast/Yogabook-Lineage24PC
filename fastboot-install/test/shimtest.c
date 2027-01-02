@@ -37,8 +37,17 @@ static int maps, unmaps; static void *lastmap;
 static void *m_mmap(void *a, size_t l, int p, int f, int fd, off_t o) { if (fd >= 0) { assert(l == (o ? FZ : Z[cam_in])); maps++; } void *r = mmap64(a, l, p, f, fd, o); if (fd >= 0) lastmap = r; return r; }
 static int m_munmap(void *a, size_t l) { if (a == lastmap) { assert(l == Z[cam_in] || l == FZ); unmaps++; } return syscall(11, a, l); }
 static int have_ts = 1, ts = 1, pen;	/* does the tablet have the keyboard; is the keyboard / the pen in use */
+static int x91, ready;
 static ANDROID_DIR *m_opendir(const char *p)
 {
+	if (x91) {
+		if (!strcmp(p, "/sys/class/leds/ybwmi::kbd_backlight")) return ready ? (void *)D : NULL;
+		if (!strcmp(p, "/sys/bus/i2c/devices/i2c-GDIX1001:00")) return have_ts ? (void *)D : NULL;
+		if (!strcmp(p, "/sys/bus/i2c/devices/i2c-WCOM0019:00")) return (void *)D;
+		if (!strcmp(p, "/sys/bus/i2c/devices/i2c-GDIX1001:00/driver")) return ts ? (void *)D : NULL;
+		if (!strcmp(p, "/sys/bus/i2c/devices/i2c-WCOM0019:00/driver")) return pen ? (void *)D : NULL;
+		return NULL;
+	}
 	if (!strcmp(p, "/sys/bus/i2c/devices/i2c-goodix_ts")) return have_ts ? (void *)D : NULL;
 	if (!strcmp(p, "/sys/bus/i2c/devices/i2c-goodix_ts/driver")) return ts ? (void *)D : NULL;
 	if (!strcmp(p, "/sys/bus/i2c/devices/i2c-wacom/driver")) return pen ? (void *)D : NULL;
@@ -114,15 +123,17 @@ int main(int c, char **v)
 				assert(!MJPGToI420(map, b.bytesused, o, w, o + ys, w / 2, o + ys * 5 / 4, w / 2, w, h, w, h)); assert(!munmap(map, b.bytesused));
 			}
 			uint8_t *o2 = malloc(ys * 3 / 2 + 4096); memset(o2, 0xA5, ys * 3 / 2 + 4096);
-			for (int pos = 0; pos < 5; pos++) {	/* keyboard, pen, folded back, a tablet without this keyboard, keyboard again */
+			for (int state = 0; state < 11; state++) {	/* keyboard, pen, folded back, a tablet without this keyboard, keyboard again */
+				x91 = state >= 5; ready = state != 10;
+				int pos = ready ? state % 5 : 2;
 				have_ts = pos != 3; ts = pos == 0 || pos == 4; pen = pos == 1;
 				uint8_t *map = mmap(0, Z[cam_in] < most ? Z[cam_in] : most, PROT_READ, MAP_SHARED, fd, 0); assert(map != MAP_FAILED); maps--;
 				assert(!MJPGToI420(map, most, o2, w, o2 + ys, w / 2, o2 + ys * 5 / 4, w / 2, w, h, w, h)); assert(!munmap(map, most)); unmaps--;
-				if (cam_in && pos == 2) assert(turned(o, o2, w, h) && turned(o + ys, o2 + ys, w / 2, h / 2) && turned(o + ys * 5 / 4, o2 + ys * 5 / 4, w / 2, h / 2) && memcmp(o, o2, ys));
+				if (cam_in && ready && pos == 2) assert(turned(o, o2, w, h) && turned(o + ys, o2 + ys, w / 2, h / 2) && turned(o + ys * 5 / 4, o2 + ys * 5 / 4, w / 2, h / 2) && memcmp(o, o2, ys));
 				else assert(!memcmp(o, o2, ys * 3 / 2));
 				for (int i = 0; i < 4096; i++) assert(o2[ys * 3 / 2 + i] == 0xA5);
 			}
-			have_ts = ts = 1; pen = 0; free(o2);
+			have_ts = ts = 1; pen = x91 = 0; free(o2);
 			for (int i = 0; i < 4096; i++) assert(o[ys * 3 / 2 + i] == 0xA5);
 			char b[300]; snprintf(b, sizeof b, "%s/out-%d-%ux%u.yuv", D, cam_in, w, h); FILE *F = fopen(b, "wb"); fwrite(o, 1, ys * 3 / 2, F); fclose(F); free(o);
 		}

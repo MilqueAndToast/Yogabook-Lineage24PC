@@ -499,7 +499,7 @@
              break;
          }
      }
-@@ -812,6 +1150,35 @@
+@@ -812,6 +1150,42 @@
      }
  }
  
@@ -516,6 +516,13 @@
 +}
 +
 +static int keyboard_folded_back(void) {
++    /* X91 firmware enumerates both devices. Require the WMI driver's
++     * keyboard LED so a failed probe alone never looks like a fold. */
++    if (dir_exists("/sys/class/leds/ybwmi::kbd_backlight") &&
++        dir_exists("/sys/bus/i2c/devices/i2c-GDIX1001:00") &&
++        dir_exists("/sys/bus/i2c/devices/i2c-WCOM0019:00"))
++        return !dir_exists("/sys/bus/i2c/devices/i2c-GDIX1001:00/driver") &&
++               !dir_exists("/sys/bus/i2c/devices/i2c-WCOM0019:00/driver");
 +    return dir_exists("/sys/bus/i2c/devices/i2c-goodix_ts") && !dir_exists("/sys/bus/i2c/devices/i2c-goodix_ts/driver") &&
 +           !dir_exists("/sys/bus/i2c/devices/i2c-wacom/driver");
 +}
@@ -535,7 +542,7 @@
  int MJPGToI420(const uint8_t *sample, size_t sample_size,
                 uint8_t *dst_y, int dst_stride_y,
                 uint8_t *dst_u, int dst_stride_u,
-@@ -820,9 +1187,12 @@
+@@ -820,9 +1194,12 @@
                 int dst_width, int dst_height) {
      ensure_init();
      uint32_t w = 0, h = 0, bpl = 0;
@@ -550,7 +557,7 @@
          if (g_maps[i].in_use &&
              (const uint8_t *)sample >= (const uint8_t *)g_maps[i].addr &&
              (const uint8_t *)sample < (const uint8_t *)g_maps[i].addr + g_maps[i].len) {
-@@ -831,14 +1201,45 @@
+@@ -831,14 +1208,45 @@
                  w = st->width;
                  h = st->height;
                  bpl = st->bytesperline;
@@ -596,7 +603,7 @@
          int ae_sfd = -1, vcm_sfd = -1, af_target = -1;
          int new_vb = -1, new_exp = -1, new_again = -1, new_dgain = -1;
          int new_rbal = -1, new_bbal = -1, reset_tp = 0, query_exp_after_vb = 0;
-@@ -1159,9 +1560,32 @@
+@@ -1159,9 +1567,32 @@
          int copy_w = (dst_width < (int)w) ? dst_width : (int)w;
          int copy_h = (dst_height < (int)h) ? dst_height : (int)h;
          if (copy_w <= 2 || copy_h <= 2) return -1;
@@ -630,7 +637,7 @@
          if (rc == 0) {
              uint8_t y_lut[256], u_lut[256], v_lut[256];
              build_tone_luts(sw_gain_q8, u_bias_q8, v_bias_q8, 16, y_lut, u_lut, v_lut);
-@@ -1310,7 +1734,13 @@
+@@ -1310,7 +1741,13 @@
                      dst_v[(size_t)(ch - 1) * dst_stride_v + c] = v_lut[dst_v[(size_t)(ch - 1) * dst_stride_v + c]];
                  }
              }
@@ -644,7 +651,7 @@
          return rc;
      }
  
-@@ -1328,6 +1758,21 @@
+@@ -1328,6 +1765,21 @@
      return real_alloc_meta(entry_capacity + 64, data_capacity + 4096);
  }
  
