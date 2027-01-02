@@ -30,7 +30,7 @@ The installation was first done step by step with separate scripts. This kit com
 
 ## With or without root
 
-The build makes two start partitions from the same files. Choose one when you install; everything else is the same.
+Choose one of two root settings when you install. The build also makes a radio rollback image for each setting.
 
 | Version | Command | KernelSU |
 |---|---|---|
@@ -76,7 +76,7 @@ Open the zip and copy only `boot.img` out. **Do not run or flash anything else f
 
 - **From Lenovo's Android:** `adb reboot bootloader`
 - **From Android 17:** `.\yogabook.ps1 Fastboot`, without any buttons. It needs USB debugging, and it works after step 8
-- **DnX mode, the dependable way:** with the tablet off, hold both volume buttons and Power. `yogabook.ps1` recognizes this mode and starts the tablet's own fastboot from it. It needs the files from step 5.
+- **DnX mode, the dependable way:** with the tablet off, hold both volume buttons and Power. `yogabook.ps1` recognizes this mode and starts the tablet's own fastboot from it. It needs the files from step 5. Use `-Serial NORMAL -DnxSerial DNX` with the action, substituting the two values you observed for that tablet with `fastboot devices`. Only the `YETI…` and `YETI-…` forms with identical suffixes are paired. If they differ, stop and use normal fastboot.
 
 If Windows does not recognize the tablet in either mode, run `tools\usb-driver.ps1` as administrator while it is connected.
 
@@ -91,6 +91,8 @@ sudo ./build.sh /root/yogabook /mnt/c/Users/YOU/.android/adbkey.pub
 ```
 
 This downloads about 7 GB, checks it, builds the kernel modules, camera library, video driver and both Vulkan dispatchers, and prepares the images. If it stops, run it again; finished steps are skipped. The second argument is optional: it approves your PC for USB debugging in advance, which helps if touch does not work. The file exists once you have used `adb` on that PC.
+
+The build finishes by checking the ISO, the installed system against the one used for userdata, the ordered piece list, all four FAT filesystems, the root and radio options on every Android menu entry, the kernel, drivers and startup payload. To repeat this on the unprepared Linux build, run `sudo bash test/verify-build.sh /root/yogabook`. Stop on any error. Rebuild the affected step and its dependents. Leave the original Linux kit unpersonalized and prepare only a copy.
 
 Then build the backup program from the `boot.img` in [Lenovo's package](#lenovos-firmware-package), here placed in `C:\yogabook`, and copy the kit to Windows:
 
@@ -117,12 +119,14 @@ Turn on USB debugging again and approve the PC. The backup needs 8 GB free on th
 
 ### 4. Back up the tablet (PC)
 
+Connect only the intended X90F. Keep a separate kit and backup folder for each unit. Use `-Kit` and `-Backup` to select nondefault paths. The backup folder must be new. If needed, select the exact normal fastboot ID with `-Serial`. The script requires that same ID in stock Android over adb. Check the model and both IDs before continuing. If they differ or two devices report the same ID, stop.
+
 ```
 adb reboot bootloader
 .\yogabook.ps1 Backup
 ```
 
-The tablet runs a small program from memory. It sets every partition except the data one to read-only, copies them, and restarts. The script then copies the backup to the PC and checks it. **Keep a second copy somewhere else.** Do not share it: it holds serial numbers and other data unique to your tablet.
+The tablet runs a small program from memory. It sets every partition except the data one to read-only, copies them, and restarts. The script then copies the backup to the PC and checks it. The tablet checksums its firmware archive as well as the partitions. Windows verifies the transfer in a temporary folder, records a hash of the serial and marks the backup complete only after the checks pass. If copying fails, leave the finished tablet copy intact and repeat step 4 with the same tablet. **Keep a second copy somewhere else.** Do not share it: it holds serial numbers and other data unique to your tablet.
 
 ### 5. Make the files for your tablet (Linux)
 
@@ -130,7 +134,11 @@ The tablet runs a small program from memory. It sets every partition except the 
 sudo ./backup/prepare.sh /mnt/c/yogabook/yogabook-backup /mnt/c/yogabook/kit
 ```
 
-This checks the backup again, confirms that your partitions match this kit, writes your own `loader.efi` and startup entries to `kit\tablet`, and adds `loader.efi` to the two start partition images so that Android can restart into fastboot. If it reports different partitions, stop: the kit does not fit your tablet. **Do not share the images after this step.** They now contain Lenovo's file.
+This checks the backup again, confirms that your partitions match this kit, writes your own `loader.efi` and startup entries to `kit\tablet`, and adds `loader.efi` to all four start partition images so that Android can restart into fastboot. If it reports different partitions, stop: the kit does not fit your tablet. **Do not share the images after this step.** They now contain Lenovo's file.
+
+The installer checks the serial and the prepared kit together. Install also rechecks the backup. These checks catch mix-ups and damage. They cannot prove the provenance of files from other people or distinguish duplicate serials.
+
+**Existing backups** made before serial binding have no `device.sha256` or original checksum for `efivars.tar`. Only if you independently know which tablet produced the backup and trust the archive, start with a fresh kit copy, append `--legacy` to the step 5 command and enter that tablet's original normal fastboot serial when prompted. This binds the prepared kit without changing the old backup. Never guess or use this option to override a mismatch.
 
 ### 6. Turn off Secure Boot (PC and tablet)
 
@@ -150,14 +158,14 @@ Put the tablet in fastboot, then run one of these:
 .\yogabook.ps1 Install -NoRoot    # without root
 ```
 
-It checks every file, asks you to type `ERASE`, writes the images and starts Android 17 **once**. Do not unplug the tablet while it writes. If a piece fails, run the same command again.
+It verifies the backup and kit, asks you to type `ERASE`, writes the images and starts Android 17 **once**. Do not unplug the tablet while it writes. If a piece fails, leave the tablet in fastboot. Check the cable and kit, then run the same command from the beginning. Do not make the new boot entry the default until Android has started successfully.
 
 ### 8. Make it the default (PC)
 
-Until this step, the next restart goes back to Lenovo's startup. When Android 17 has started well, turn the tablet off, enter DnX mode and run:
+Until this step, the next restart goes back to Lenovo's startup. When Android 17 has started well, turn the tablet off, enter DnX mode and run the following command with both IDs from the same unit. In normal fastboot, omit the two serial options.
 
 ```
-.\yogabook.ps1 MakeDefault
+.\yogabook.ps1 MakeDefault -Serial NORMAL -DnxSerial DNX
 ```
 
 The cameras work from this second start on. The first start only prepares a corrected copy of a firmware table for them. The firmware itself is not changed.
@@ -196,7 +204,17 @@ Do not install system updates from inside Android 17. An update replaces the pre
 
 For the first build after these changes, use a fresh work folder or clear the `done-modules`, `done-boot`, `done-system` and `done-userdata` markers. Keep the video build cache for the Vulkan build. An X90F update removes the LTE service declarations and overlays from the Android image. Flashing an older start partition alone will not restore those files.
 
-Edit the files in [fixes](fixes) or [startup](startup), delete `done-boot` in the work folder (and `done-modules` if you changed a driver), and run `build.sh` again. For the video driver, delete `done-video` as well. Then run step 5 again. Copy the new `bootloader2` images and `SHA256SUMS.txt` to the kit on the PC and run `.\yogabook.ps1 Update`, with `-NoRoot` if you use that version. Your data stays. After an update, restart the tablet once more to get the cameras back.
+Edit the files in [fixes](fixes) or [startup](startup), delete `done-boot` in the work folder (and `done-modules` if you changed a driver), and run `build.sh` again. For the video driver, delete `done-video` as well. Copy the fresh kit into a separate PC folder and repeat step 5 there with the original backup. Keep the whole prepared folder together, including the new `tablet` directory and checksums. Use the matching `yogabook.ps1`. Run `.\yogabook.ps1 Update` with `-Kit` pointing at that folder. Include `-NoRoot` if you use that version. After an update, restart the tablet once more to get the cameras back.
+
+### Undo the Wi-Fi-only cleanup
+
+Use `.\yogabook.ps1 Update -RestoreRadio` to restore the original iso-build-32 modem declarations, telephony overlays and startup script, including on an installation cleaned by the earlier kit. Add `-NoRoot` to keep KernelSU disabled. A normal `Update` with the same root choice reapplies the Wi-Fi-only cleanup. Both actions flash only the start partition. Early boot then changes the system files without formatting userdata. Do not run `Install` for this.
+
+This rollback can bring back the modem wait and forced USB power setting. It adds no cellular hardware. Compare USB and location behavior on the same X90F before and after the change. Check the `yogafix` boot log for failures. A completed flash alone does not verify the first Android boot.
+
+### Offline regression checks
+
+On Linux, run `python3 -I test/test-backup.py`, `python3 -I test/test-sparse.py` and `sh test/test-wifi-only.sh`. In PowerShell, run `.\test\test-installer.ps1`. These use temporary fixtures and simulated USB commands. They do not establish that a physical tablet can boot or recover.
 
 ## What the fixes do
 
