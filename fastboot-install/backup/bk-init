@@ -19,7 +19,10 @@ pname() { sed -n 's/^PARTNAME=//p' $B/$1/uevent; }
 for n in 1:android_bootloader 2:android_bootloader2 13:android_system; do
   [ "$(pname mmcblk0p${n%%:*})" = "${n#*:}" ] || finish "STOP: partition ${n%%:*} is not ${n#*:}, nothing written"
 done
-for d in /dev/mmcblk0p? /dev/mmcblk0p1[0-3] /dev/mmcblk0boot?; do [ -b $d ] && blockdev --setro $d; done
+for d in /dev/mmcblk0p? /dev/mmcblk0p1[0-3] /dev/mmcblk0boot?; do
+  [ -b "$d" ] || continue
+  blockdev --setro "$d" || finish "STOP: cannot protect $d"
+done
 
 # Android's own policy (from the stock boot file) must be loaded before files can be labelled. Memory only, log-only mode.
 mount -t selinuxfs selinuxfs /sys/fs/selinux && dd if=/sepolicy of=/sys/fs/selinux/load bs=8M count=1 2>/dev/null && say "labels ready, enforcing=$(cat /sys/fs/selinux/enforce)" || say "no policy, labels may be missing"
@@ -33,24 +36,32 @@ rm -rf $D; mkdir -p $D/efivars || finish "STOP: cannot create the folder"
 ok=1
 save() { # device, output name, expected bytes, extra dd options
   local src=$1 out=$2 want=$3; shift 3
-  local h; h=$(dd if=$src bs=1M "$@" 2>/dev/null | tee $D/$out | sha256sum) || { ok=0; say "FAILED $out"; return; }
+  local h; h=$(dd if=$src "$@" 2>/dev/null | tee $D/$out | sha256sum) || { ok=0; say "FAILED $out"; return; }
   [ "$(stat -c %s $D/$out)" = "$want" ] || { ok=0; say "WRONG SIZE $out"; return; }
-  echo "${h%% *}  $out" >> $D/SHA256SUMS.txt; say "saved $out"
+  echo "${h%% *}  $out" >> $D/SHA256SUMS.txt || { ok=0; return; }; say "saved $out"
 }
 # Smallest and unique ones first, the big system partition last.
 S=$(cat $B/mmcblk0/size)
-save /dev/mmcblk0 gpt-start.img 1048576 count=1
-h=$(dd if=/dev/mmcblk0 bs=512 skip=$((S - 34)) count=34 2>/dev/null | tee $D/gpt-end.img | sha256sum); echo "${h%% *}  gpt-end.img" >> $D/SHA256SUMS.txt
-for b in mmcblk0boot0 mmcblk0boot1; do [ -b /dev/$b ] && save /dev/$b $b.img $(($(cat $B/$b/size) * 512)); done
+save /dev/mmcblk0 gpt-start.img 1048576 bs=1M count=1
+save /dev/mmcblk0 gpt-end.img 17408 bs=512 skip=$((S - 34)) count=34
+for b in mmcblk0boot0 mmcblk0boot1; do [ -b /dev/$b ] && save /dev/$b $b.img $(($(cat $B/$b/size) * 512)) bs=1M; done
 for p in 5 7 8 9 10 6 3 4 1 2 12 11 13; do
-  save /dev/mmcblk0p$p p$p-$(pname mmcblk0p$p).img $(($(cat $B/mmcblk0p$p/size) * 512))
+  save /dev/mmcblk0p$p p$p-$(pname mmcblk0p$p).img $(($(cat $B/mmcblk0p$p/size) * 512)) bs=1M
 done
-for v in /sys/firmware/efi/vars/*-*; do [ -f $v/data ] || continue; n=${v##*/}; cat $v/data > $D/efivars/$n.data 2>/dev/null; cat $v/attributes > $D/efivars/$n.attributes 2>/dev/null; done
+for v in /sys/firmware/efi/vars/*-*; do
+  [ -f "$v/data" ] || continue
+  n=${v##*/}
+  cat "$v/data" > "$D/efivars/$n.data" || ok=0
+  cat "$v/attributes" > "$D/efivars/$n.attributes" || ok=0
+done
+# Archive here so the host can verify the transfer, including Windows-incompatible names.
+[ -s "$D/efivars/BootOrder-8be4df61-93ca-11d2-aa0d-00e098032b8c.data" ] || ok=0
+(cd "$D" && tar -cf efivars.tar efivars && sha256sum efivars.tar >> SHA256SUMS.txt) || ok=0
 say "firmware settings saved: $(ls $D/efivars | wc -l) files"
 for i in $(seq 1 14); do echo "p$i $(cat $B/mmcblk0p$i/start) $(cat $B/mmcblk0p$i/size) $(pname mmcblk0p$i)"; done > $D/layout.txt
 dmesg > $D/kernel.txt; cp $LOG $D/log.txt
 sync
-[ $ok = 1 ] && echo complete > $D/DONE
+[ $ok = 1 ] && echo complete > $D/DONE || ok=0
 # Make the copies readable by Android: same owner, rights and label as other files in shared storage.
 chown -R 1023:1023 $D; find $D -type d -exec chmod 775 {} \; ; find $D -type f -exec chmod 664 {} \;
 find $D -exec setfattr -n security.selinux -v u:object_r:media_rw_data_file:s0 {} \; 2>>$D/log.txt || say "label problem"

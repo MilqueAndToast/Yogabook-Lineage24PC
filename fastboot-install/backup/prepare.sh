@@ -1,15 +1,50 @@
 #!/bin/bash
-# Check a finished backup and make the files that are specific to this one tablet. Run it again after each new build.
-# usage: prepare.sh BACKUP_DIR KIT_DIR     (writes KIT_DIR/tablet/ and adds your fastboot program to KIT_DIR/bootloader2*.img)
+# usage: prepare.sh BACKUP_DIR KIT_DIR [--legacy]
+# Stage all output first. The installer checks the binding in tablet/ even if
+# preparation is interrupted between replacing the images and the checksums.
 set -euo pipefail
-here=$(cd "$(dirname "$0")/.." && pwd); b=$(realpath "$1"); out=$2/tablet
+here=$(cd "$(dirname "$0")/.." && pwd)
+b=$(realpath "$1"); kit=$(realpath "$2")
 [ -f "$b/DONE" ] || { echo "no DONE file: the backup did not finish"; exit 1; }
-(cd "$b" && sha256sum -c --quiet SHA256SUMS.txt) && echo "all $(wc -l < "$b/SHA256SUMS.txt") backup files match their checksums"
-mkdir -p "$out"
-python3 -I "$here/tools/boot_entry.py" "$b" "$out"
-mcopy -n -o -i "$b/p1-android_bootloader.img" ::loader.efi "$out/loader.efi"   # your tablet's own fastboot program
-(cd "$out" && rm -f SHA256SUMS.txt && sha256sum * > SHA256SUMS.txt); ls -l "$out"
-if [ -f "$2/bootloader2.img" ]; then
-  bash "$here/startup/add-fastboot.sh" "$out/loader.efi" "$2/bootloader2.img" "$2/bootloader2-noroot.img"
-  (cd "$2" && grep -v ' \*\?bootloader2' SHA256SUMS.txt > sums.new; sha256sum bootloader2.img bootloader2-noroot.img >> sums.new; mv sums.new SHA256SUMS.txt)
+[ "$#" = 2 ] || { [ "$#" = 3 ] && [ "$3" = --legacy ]; } || exit 1
+cd "$kit"
+stage=$(mktemp -d .prepare.XXXXXXXX)
+trap 'rm -rf "$stage"' EXIT
+out=$stage/tablet; mkdir "$out"
+python3 -I "$here/tools/boot_entry.py" "$b" "$out" "${@:3}"
+mcopy -n -o -i "$b/p1-android_bootloader.img" ::loader.efi "$out/loader.efi"
+test -s "$out/loader.efi"
+images=(bootloader2.img bootloader2-noroot.img)
+if [ -e bootloader2-radio.img ] || [ -e bootloader2-radio-noroot.img ]; then
+    images+=(bootloader2-radio.img bootloader2-radio-noroot.img)
 fi
+# Never re-sign a damaged or unlisted input image.
+for img in "${images[@]}"; do
+    line=$(grep -F "  $img" SHA256SUMS.txt)
+    [ "$line" = "$(sha256sum "$img")" ] || { echo "invalid checksum for $img"; exit 1; }
+    cp "$img" "$stage/"
+done
+(
+    cd "$stage"
+    bash "$here/startup/add-fastboot.sh" tablet/loader.efi "${images[@]}"
+    sed '/  bootloader2/d' ../SHA256SUMS.txt > SHA256SUMS.txt
+    sha256sum "${images[@]}" >> SHA256SUMS.txt
+    sha256sum SHA256SUMS.txt > tablet/kit.sha256
+    cd tablet; sha256sum * > SHA256SUMS.txt
+)
+[ ! -L tablet ] || exit 1
+if [ -e tablet ]; then
+    [ -f tablet/identity.txt ] && cmp -s tablet/identity.txt "$out/identity.txt" ||
+        { echo 'different or old tablet directory; use a fresh kit folder'; exit 1; }
+fi
+for img in "${images[@]}" SHA256SUMS.txt; do mv "$stage/$img" "$img"; done
+if [ -d tablet ]; then
+    # Refresh only our files, leaving any private notes or copies untouched.
+    for file in "$out"/*; do
+        [ "$file" = "$out/SHA256SUMS.txt" ] || mv -T "$file" "tablet/${file##*/}"
+    done
+    mv -T "$out/SHA256SUMS.txt" tablet/SHA256SUMS.txt
+else
+    mv -T "$out" tablet
+fi
+echo "Backup verified and kit prepared. Keep this kit private."

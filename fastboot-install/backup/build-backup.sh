@@ -32,4 +32,5 @@ hdr = struct.pack('<8s10I16s512s32s1024s', b'ANDROID!', len(k), 0x10008000, len(
 pad = lambda b: b + b'\0' * (-len(b) % page)
 open(sys.argv[1], 'wb').write(pad(hdr) + pad(k) + pad(r))
 EOF
+(cd "$(dirname "$out")"; sha256sum backup-once.img > backup-once.sha256)
 echo "built $out ($(stat -c %s "$out") bytes)"

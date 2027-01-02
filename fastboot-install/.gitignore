@@ -1,0 +1,4 @@
+# Default installer output contains private tablet data and firmware.
+/kit/
+/yogabook-backup/
+/yogabook-backup.partial-*/
