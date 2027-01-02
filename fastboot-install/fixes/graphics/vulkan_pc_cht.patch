@@ -1,0 +1,94 @@
+Based on upstream_device_tree/vulkan/vulkan_pc.c (Apache-2.0).
+
+--- a/vulkan_pc.c
++++ b/vulkan_pc.c
+@@ -1,3 +1,4 @@
+ /*
++ * Modified for Yoga Book: select HasVK on Cherry Trail and allow disabling Vulkan.
+  * vulkan.pc.so: the Vulkan HAL the loader finds through ro.hardware=pc. It asks the render nodes which
+  * DRM kernel driver runs the GPU (every app may open /dev/dri/renderD*) and forwards to the matching
+@@ -10,10 +11,51 @@
+ #include <unistd.h>
+-
++#include "driver_map.h"
++
++#ifndef VULKAN_DISPATCH_TEST
+ #include <hardware/hardware.h>
+ #include <hardware/hwvulkan.h>
+ #include <log/log.h>
++#include <sys/system_properties.h>
+ #include <xf86drm.h>
+-
+-#include "driver_map.h"
+-
++#include <i915_drm.h>
++#endif
++
++static const char *driver_for_node(int fd, const char *kernel)
++{
++	if (!kernel)
++		return NULL;
++	if (!strcmp(kernel, "i915")) {
++		/* Get the PCI device ID from this render node, even without sysfs access. */
++		int id = 0;
++		struct drm_i915_getparam query = { .param = I915_PARAM_CHIPSET_ID, .value = &id };
++		if (drmIoctl(fd, DRM_IOCTL_I915_GETPARAM, &query) == 0 &&
++		    (id == 0x22b0 || id == 0x22b1))
++			return "vulkan.intel_hasvk.so";
++	}
++	return vulkan_driver_for(kernel);
++}
++
++static const char *find_driver(void)
++{
++	char disabled[PROP_VALUE_MAX];
++	if (__system_property_get("persist.yogabook.vulkan.disable", disabled) == 1 && disabled[0] == '1')
++		return NULL;
++
++	for (int minor = 128; minor < 136; minor++) {
++		char node[32];
++		snprintf(node, sizeof node, "/dev/dri/renderD%d", minor);
++		int fd = open(node, O_RDWR | O_CLOEXEC);
++		if (fd < 0)
++			continue;
++		drmVersionPtr version = drmGetVersion(fd);
++		const char *lib = version ? driver_for_node(fd, version->name) : NULL;
++		drmFreeVersion(version);
++		close(fd);
++		if (lib)
++			return lib;
++	}
++	return NULL;
++}
++
++#ifndef VULKAN_DISPATCH_TEST
+ #ifdef __LP64__
+@@ -47,21 +89,3 @@
+ };
+-
+-static const char *find_driver(void)
+-{
+-	for (int minor = 128; minor < 136; minor++) {
+-		char node[32];
+-		snprintf(node, sizeof node, "/dev/dri/renderD%d", minor);
+-		int fd = open(node, O_RDWR | O_CLOEXEC);
+-		if (fd < 0)
+-			continue;
+-		drmVersionPtr version = drmGetVersion(fd);
+-		const char *lib = version ? vulkan_driver_for(version->name) : NULL;
+-		drmFreeVersion(version);
+-		close(fd);
+-		if (lib)
+-			return lib;
+-	}
+-	return NULL;
+-}
+-
++
+ __attribute__((constructor)) static void load_driver(void)
+@@ -71,1 +95,1 @@
+-		ALOGW("no GPU with a Vulkan driver");
++		ALOGW("Vulkan disabled or no GPU with a Vulkan driver");
+@@ -80,1 +104,2 @@
+ }
++#endif
