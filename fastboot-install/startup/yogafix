@@ -5,6 +5,8 @@
 B=/bin/busybox; F=/yogafix-files; M=/yf
 $B mkdir -p /proc /dev $M/p $M/s
 $B mount -t proc proc /proc; $B mount -t devtmpfs devtmpfs /dev
+restore=0; R=/radio-original; SETCTX=/setctx
+$B grep -Eq '(^| )yogabook[.]restore_radio=1( |$)' /proc/cmdline && restore=1
 say() { echo "yogafix: $*" > /dev/kmsg; }
 fix() {
   n=0; p=
@@ -14,12 +16,15 @@ fix() {
   img=$M/p/lineage/system.img
   if [ -f $img ] && $B mount -t ext4 -o ro,loop $img $M/s; then
     v=$M/s/system/vendor; todo=
-    for f in $(cd $F && $B find . -type f); do $B cmp -s $F/$f $v/$f || todo="$todo $f"; done
-    if [ -z "$todo" ] && ! wifi_only "$M/s/system" pending; then say "already in place"; $B umount $M/s
+    for f in $(cd $F && $B find . -type f); do
+      [ "$restore" = 1 ] && [ "$f" = ./bin/yogabook-fixes.sh ] && continue
+      $B cmp -s $F/$f $v/$f || todo="$todo $f"
+    done
+    if [ -z "$todo" ] && ! radio_mode "$M/s/system" pending; then say "already in place"; $B umount $M/s
     else
       $B umount $M/s
       if $B mount -t ext4 -o rw,loop $img $M/s; then
-        wifi_only "$M/s/system" apply || say "FAILED Wi-Fi-only cleanup"
+        radio_mode "$M/s/system" apply || say "FAILED radio configuration"
         for f in $todo; do
           # existing files are rewritten in place, so owner, mode and security label stay as they were
           c=vendor_configs_file; m=644; case $f in *bin/*) c=vendor_file; m=755;; *lib/*|*lib64/*) c=vendor_file;; esac

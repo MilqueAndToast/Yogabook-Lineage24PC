@@ -12,7 +12,7 @@ here=$(cd "$(dirname "$0")" && pwd); repo=$(dirname "$here"); bundle=$repo/bundl
 key=${2:+$(realpath "$2")}; [ -z "$key" ] || [ -s "$key" ] || { echo "no such key file: $key"; exit 1; }
 mkdir -p "$1"; work=$(realpath "$1"); out=$work/kit; mkdir -p "$out"
 case $(stat -f -c %T "$work") in ext2/ext3|btrfs|xfs) ;; *) echo "WORK_DIR must be on a Linux disk (ext4, btrfs or xfs)"; exit 1;; esac
-missing=; for c in git curl gcc awk make flex bison bc patch cpio busybox python3 modinfo modprobe strip setfattr e2fsck mke2fs mkfs.fat mcopy ext2simg meson ninja unzip pkg-config; do command -v $c >/dev/null || missing="$missing $c"; done
+missing=; for c in git curl gcc awk make flex bison bc patch cpio busybox python3 modinfo modprobe strip setfattr e2fsck mke2fs mkfs.fat fsck.fat mcopy mtype ext2simg meson ninja unzip pkg-config; do command -v $c >/dev/null || missing="$missing $c"; done
 mkimage=$(command -v grub2-mkimage || command -v grub-mkimage || true); [ -n "$mkimage" ] || missing="$missing grub-mkimage"
 [ -z "$missing" ] || { echo "please install the packages that provide:$missing (see README.md)"; exit 1; }
 
@@ -40,14 +40,30 @@ do_video()   { bash "$here/startup/build-video-driver.sh" "$work/video" "$iso" "
 do_system()  { bash "$here/system/build-system.sh" "$iso" "$work/modules" "$work/system.img" "$key"; }
 do_boot() {
   bash "$here/startup/build-yogafix.sh" "$bundle/halo_keyboard/halo-keyboard-handler" "$work/modules" "$iso" "$work/yogafix.img" "$work/i965_drv_video.so" "$work/video"
-  bash "$here/startup/build-bootloader2.sh" "$iso" "$work/yogafix.img" "$mkimage" "$out/bootloader2.img"
-  bash "$here/startup/build-bootloader2.sh" "$iso" "$work/yogafix.img" "$mkimage" "$out/bootloader2-noroot.img" noroot
+  for mode in wifi radio; do
+    suffix=; if [ "$mode" = radio ]; then suffix=-radio; fi
+    for root in root noroot; do
+      name=bootloader2$suffix; if [ "$root" = noroot ]; then name=$name-noroot; fi
+      bash "$here/startup/build-bootloader2.sh" "$iso" "$work/yogafix.img" "$mkimage" "$out/$name.img" "$root" "$mode"
+    done
+  done
+  (cd "$out"; sha256sum bootloader2{,-noroot,-radio,-radio-noroot}.img > "$work/boot.sha256")
 }
-do_userdata() { bash "$here/system/build-userdata.sh" "$iso" "$work/system.img" "$out/userdata-pieces"; }
+do_userdata() {
+  bash "$here/system/build-userdata.sh" "$iso" "$work/system.img" "$out/userdata-pieces"
+  (cd "$work"; sha256sum system.img > userdata-system.sha256)
+  (cd "$out"; sha256sum userdata-pieces/part-*.simg > "$work/pieces.sha256")
+}
 
 step iso & a=$!; step source & b=$!; wait $a; wait $b
 step modules & a=$!; step video & b=$!; wait $a; wait $b
 step system & a=$!; step boot & b=$!; wait $a; wait $b
 step userdata
-cd "$out"; sha256sum bootloader2.img bootloader2-noroot.img userdata-pieces/part-*.simg > SHA256SUMS.txt
+# Reuse the hashes recorded when the pieces were made. Rehashing skipped
+# outputs here would silently bless a damaged kit on the next run.
+[ -s "$work/boot.sha256" ] && [ -s "$work/pieces.sha256" ] && [ -s "$work/userdata-system.sha256" ] ||
+  { echo 'Old work folder: clear done-boot and done-userdata, then rebuild'; exit 1; }
+cat "$work/boot.sha256" "$work/pieces.sha256" > "$out/SHA256SUMS.new"
+mv "$out/SHA256SUMS.new" "$out/SHA256SUMS.txt"
+bash "$here/test/verify-build.sh" "$work"
 echo "== finished $(date +%T). Copy this folder to the PC: $out"

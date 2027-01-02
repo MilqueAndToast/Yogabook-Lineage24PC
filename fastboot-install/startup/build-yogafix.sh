@@ -12,6 +12,9 @@ trap 'umount "$o/system" 2>/dev/null || true; umount "$o/iso" 2>/dev/null || tru
 mount -o loop,ro "$3" "$o/iso"; mount -o loop,ro "$o/iso/lineage/system.img" "$o/system"
 busybox sh -n "$here/startup/yogafix"
 busybox sh -n "$here/startup/wifi-only.sh"
+. "$here/startup/wifi-only.sh"
+mkdir "$w/radio-original"
+(cd "$o/system/system"; cp --parents $radio_files "$bringup" "$w/radio-original/")
 mkdir -p "$f/usr/idc" "$f/bin" "$f/etc/init" "$f/lib/modules" "$f/lib64"
 cp "$here/startup/yogafix" "$here/startup/wifi-only.sh" "$w/"; gcc -Os -static -s -o "$w/setctx" "$here/startup/setctx.c"
 gcc -Os -static -s -o "$w/camtable" "$here/fixes/camera/camtable.c"; chmod 755 "$w" "$w/yogafix" "$w/setctx" "$w/camtable"

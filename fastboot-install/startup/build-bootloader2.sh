@@ -1,6 +1,6 @@
 #!/bin/bash
 # Build the 100 MB start partition: GRUB, the project's kernel and startup image, and yogafix.img.
-# usage: build-bootloader2.sh ISO YOGAFIX.img GRUB_MKIMAGE OUT.img [noroot]
+# usage: build-bootloader2.sh ISO YOGAFIX.img GRUB_MKIMAGE OUT.img [root|noroot] [radio]
 #   noroot  tell the kernel never to start KernelSU, so nothing on the tablet can get root through it
 set -euo pipefail
 here=$(cd "$(dirname "$0")/.." && pwd); w=$(mktemp -d); I=$4
@@ -21,6 +21,9 @@ cp "$here/startup/grub.cfg" "$w/grub.cfg"
 if [ "${5:-}" = noroot ]; then
   sed -i 's/ rdinit=\/yogafix$/ initcall_blacklist=kernelsu_init,kernelsu_init_early&/' "$w/grub.cfg"
   [ "$(grep -c initcall_blacklist "$w/grub.cfg")" = "$(grep -c '^ *linux ' "$w/grub.cfg")" ]
+fi
+if [ "${6:-}" = radio ]; then
+  sed -i 's/ rdinit=\/yogafix$/ yogabook.restore_radio=1&/' "$w/grub.cfg"
 fi
 mcopy -i "$I" "$w/grub.cfg" ::boot/grub/grub.cfg
 { printf '# GRUB Environment Block\ncam_try=0\n'; head -c 989 /dev/zero | tr '\0' '#'; } > "$w/grubenv"; [ "$(stat -c %s "$w/grubenv")" = 1024 ]   # GRUB only accepts exactly 1024 bytes

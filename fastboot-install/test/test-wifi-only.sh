@@ -40,3 +40,39 @@ wifi_only . pending
 wifi_only . apply
 [ ! -f "$feature" ]
 echo 'Wi-Fi-only cleanup checks passed'
+
+# Start with the state left by the old kit, without a saved copy in system.
+R=$w/original; F=$w/patch; restore=1
+mkdir -p vendor/bin "$F/bin"
+echo patched > "$F/bin/yogabook-fixes.sh"
+cp "$F/bin/yogabook-fixes.sh" "$bringup"
+for f in $radio_files "$bringup"; do
+    mkdir -p "$R/${f%/*}"
+    echo "original $f" > "$R/$f"
+done
+# Simulate ownership and SELinux on unprivileged test hosts.
+mock() {
+    if [ "$1" = chown ]; then return 0; fi
+    command "$@"
+}
+B=mock
+SETCTX=false
+radio_mode . pending
+if radio_mode . apply; then exit 1; fi
+[ ! -e "$rc" ]
+SETCTX=true
+radio_mode . apply
+if radio_mode . pending; then exit 1; fi
+for f in $radio_files "$bringup"; do cmp "$R/$f" "$f"; done
+[ -x "$bringup" ] && [ ! -x "$one" ]
+radio_mode . apply
+echo unrelated > "$one"
+if radio_mode . apply; then exit 1; fi
+[ "$(cat "$one")" = unrelated ]
+cp "$R/$one" "$one"
+restore=0
+radio_mode . pending
+radio_mode . apply
+if radio_mode . pending; then exit 1; fi
+[ -f "$other" ]
+echo 'Radio restore, retry and second cleanup passed'
